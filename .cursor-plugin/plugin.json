@@ -1,0 +1,15 @@
+{
+  "name": "brandfetch",
+  "displayName": "Brandfetch",
+  "version": "1.6.2",
+  "description": "Search brands and pull logos, colors and company data from Brandfetch.",
+  "author": { "name": "Brandfetch" },
+  "homepage": "https://brandfetch.com/developers/mcp",
+  "repository": "https://github.com/Brandfetch/brandfetch-mcp-server",
+  "license": "MIT",
+  "logo": "assets/logo.png",
+  "keywords": ["brand", "logo", "assets", "colors", "fonts", "company data", "brandfetch", "mcp"],
+  "category": "integrations",
+  "tags": ["brand", "logo", "design", "mcp"],
+  "mcpServers": "./mcp.json"
+}

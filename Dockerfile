@@ -1,15 +1,16 @@
 FROM python:3.11-slim-bookworm
 
-COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/
+COPY --from=ghcr.io/astral-sh/uv:0.12.19 /uv /uvx /bin/
 
 WORKDIR /app
 
-# Install dependencies (cached unless pyproject.toml or uv.lock changes)
+# Install dependencies (cached unless pyproject.toml or uv.lock changes). pyproject.toml has to
+# stay in the image: src/main.py reads the server's version from it at startup.
 COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-dev --no-install-project
 
 # Install aws-lambda-web-adapter
-COPY --from=public.ecr.aws/awsguru/aws-lambda-adapter:1.0.1 /lambda-adapter /opt/extensions/lambda-adapter
+COPY --from=public.ecr.aws/awsguru/aws-lambda-adapter:1.1.0 /lambda-adapter /opt/extensions/lambda-adapter
 
 # Copy application code
 COPY src/ ./src/
@@ -17,7 +18,6 @@ COPY src/ ./src/
 ENV AWS_LWA_PORT=8080
 ENV AWS_LWA_INVOKE_MODE=response_stream
 ENV AWS_LWA_READINESS_CHECK_PATH=/health
-ENV AWS_LWA_READINESS_CHECK_MIN_UNHEALTHY_STATUS=500
 
 EXPOSE 8080
 

@@ -1,14 +1,18 @@
+import asyncio
 import contextvars
 import base64
 import json
 import os
 import re
+import time
+import tomllib
 from pathlib import Path
+from collections import Counter
 from collections.abc import Awaitable, Callable
 from typing import Annotated, Literal
 
 from pydantic import Field
-from urllib.parse import parse_qsl, unquote, urlparse
+from urllib.parse import parse_qsl, quote, unquote, urlparse
 
 from fastmcp import FastMCP
 from fastmcp.apps import AppConfig, ResourceCSP, ResourcePermissions
@@ -26,9 +30,13 @@ from starlette.routing import Route
 from .utils import events
 
 BRANDFETCH_API_BASE = os.environ.get("BRANDFETCH_API_BASE_URL", "https://api.brandfetch.io/v2")
+# The Logo CDN that API signs its asset URLs for: both belong to one environment.
+LOGO_CDN_HOST = os.environ.get("LOGO_CDN_DOMAIN_NAME", "cdn.brandfetch.io")
+LOGO_CDN_ORIGIN = f"https://{LOGO_CDN_HOST}"
 MCP_BASE_URL = os.environ.get("MCP_BASE_URL", "https://mcp.brandfetch.io")
 OAUTH_PROTECTED_RESOURCE_PATH = "/.well-known/oauth-protected-resource"
 OAUTH_WELL_KNOWN_URL = f"{MCP_BASE_URL}{OAUTH_PROTECTED_RESOURCE_PATH}"
+OAUTH_WELL_KNOWN_MCP_URL = f"{OAUTH_WELL_KNOWN_URL}/mcp"
 OAUTH_SERVER_URL = os.environ.get("OAUTH_SERVER_URL", "https://developers.brandfetch.com")
 # ChatGPT app-directory domain verification: OpenAI fetches this token as
 # plain text from the MCP hostname when the app submission is verified.
@@ -44,10 +52,15 @@ OAUTH_DISCOVERY_ENABLED = os.environ.get("MCP_OAUTH_DISCOVERY", "true").lower() 
     "false",
     "no",
 }
+# Not importlib.metadata: a uv virtual project (no build system) is never installed as a
+# distribution, so there is no metadata to read.
+_PYPROJECT_PATH = Path(__file__).parent.parent / "pyproject.toml"
+SERVER_VERSION = tomllib.loads(_PYPROJECT_PATH.read_text(encoding="utf-8"))["project"]["version"]
 
 
 mcp = FastMCP(
     "brandfetch-mcp-server",
+    version=SERVER_VERSION,
     instructions=(
         "Brand data and assets (logos, icons, colors, fonts) from Brandfetch.\n\n"
         "Visual intent \u2192 interactive card: on MCP Apps hosts (claude.ai, "
@@ -59,12 +72,15 @@ mcp = FastMCP(
         "card do the presenting \u2014 it beats describing assets in text or "
         "pasting raw URLs.\n\n"
         "One brand vs many: get_brand is for showing ONE brand the user "
-        "wants to look at. When several brands are involved, or the data "
-        "is an input to something you are about to produce (a logo wall, "
-        "a comparison table, a slide, generated content or code, "
-        "background on what a company does), call get_brand_data instead "
-        "— same data, no card. A logo wall of six brands is six "
-        "get_brand_data calls, not six cards.\n\n"
+        "wants to look at. When the data is an input to something you are "
+        "about to produce (a slide, generated content or code, background "
+        "on what a company does), call get_brand_data instead — same "
+        "data, no card. When several brands are involved (a logo wall, a "
+        "comparison table, a list of companies), call get_brands once with "
+        "all of them: a logo wall of six brands is one get_brands call, not "
+        "six cards or six get_brand_data calls. get_brands needs a paid "
+        "plan or prepaid credits; when it is refused for the plan, fall "
+        "back to one get_brand_data call per brand.\n\n"
         "Asset bytes: when a task needs actual image bytes — embedding a "
         "logo or icon into PPTX, DOCX, PDF, HTML, or any generated file — "
         "fetch the credentialed asset 'src' URLs from get_brand or "
@@ -114,7 +130,7 @@ mcp = FastMCP(
     ),
 )
 
-ASSET_URL_ALLOWED_HOSTS = {"cdn.brandfetch.io"}
+ASSET_URL_ALLOWED_HOSTS = {LOGO_CDN_HOST}
 # Where the CDN 302s programmatic fetches of URLs lacking a valid ?c= clientId
 # (hotlinking policy: tokenless URLs may only be displayed in web pages).
 ASSET_HOTLINK_REDIRECT_HOST = "docs.brandfetch.com"
@@ -123,6 +139,11 @@ ASSET_MAX_DIMENSION = 2048
 ASSET_MAX_BYTES = 5 * 1024 * 1024
 ASSET_FETCH_TIMEOUT_SECONDS = 5.0
 BRAND_API_TIMEOUT_SECONDS = 35.0
+# A Brand Context the API answered `503 generation_in_progress` for keeps generating and lands in
+# the cache, which the tool polls this often until the call's budget runs out. The budget keeps
+# the whole call, requests included, under the 60 s many MCP clients allow a request.
+CONTEXT_POLL_INTERVAL_SECONDS = 5.0
+CONTEXT_CALL_BUDGET_SECONDS = 50.0
 ASSET_FETCH_USER_AGENT = "Brandfetch-MCP/1.0 (asset-fetch)"
 ASSET_FETCH_CHUNK_SIZE = 64 * 1024
 
@@ -208,11 +229,13 @@ class CredentialsMiddleware(BaseHTTPMiddleware):
 
         # If no credentials are present at all (a clientId alone is enough for
         # the keyless tools) start the OAuth flow using the well known.
+        # Deployed, CloudFront answers this request at the edge with a copy of this response.
         if not api_key and not client_id and request.url.path.rstrip("/") == "/mcp":
             challenge = (
                 {
                     "WWW-Authenticate": (
-                        f'Bearer realm="{MCP_BASE_URL}", resource_metadata="{OAUTH_WELL_KNOWN_URL}"'
+                        f'Bearer realm="{MCP_BASE_URL}", '
+                        f'resource_metadata="{OAUTH_WELL_KNOWN_MCP_URL}"'
                     )
                 }
                 if OAUTH_DISCOVERY_ENABLED
@@ -396,16 +419,48 @@ def _quota_exhausted_message(body: str) -> str:
     )
 
 
+_URL_SCHEME = re.compile(r"^https?:/+", re.IGNORECASE)
+_ENCODED_DELIMITER = re.compile(r"%(40|2F|3A|3F|23)", re.IGNORECASE)
+
+
+def _url_host(candidate: str) -> str | None:
+    """The host of a URL-shaped identifier, or None when it does not parse as one."""
+    normalised = candidate if _URL_SCHEME.match(candidate) else "https://" + candidate
+    normalised = _URL_SCHEME.sub("https://", normalised)
+    try:
+        parsed = urlparse(normalised)
+        # `.port` raises for a port that is not a number, which keeps `NASDAQ:AAPL` a ticker.
+        _ = parsed.port
+    except ValueError:
+        return None
+    return parsed.hostname
+
+
 def _domain_only(identifier: str) -> str:
     """The spelling of an identifier the event bus may carry.
 
     An email address is reduced to its domain — the bus has no reason to carry a
-    third party's mailbox. The REST API reads the percent-encoded
-    spelling (`%40`) as the same address, so it is reduced the same way.
+    third party's mailbox — and a website URL to its host, because a path or a
+    query can carry one too. The REST API reads the percent-encoded spellings
+    (`%40`, `%2F`, …) as the same identifiers, so they are reduced the same way.
     Everything else passes through unchanged.
     """
-    candidate = unquote(identifier) if "%40" in identifier.lower() else identifier
+    candidate = unquote(identifier) if _ENCODED_DELIMITER.search(identifier) else identifier
+    if _URL_SCHEME.match(candidate) or any(c in candidate for c in "/:?#"):
+        host = _url_host(candidate)
+        if host:
+            return host
     return candidate.rsplit("@", 1)[-1]
+
+
+def _path_segment(identifier: str) -> str:
+    """The identifier as one REST path segment.
+
+    A website URL carries `/`, `:`, `?` and `#`, which an HTTP client would
+    otherwise read as path structure, a query string or a fragment. `%` stays as
+    it is, so an already percent-encoded spelling is not encoded twice.
+    """
+    return quote(identifier.strip(), safe="%")
 
 
 def _error_message(status: int, body: str, context: str) -> str:
@@ -540,7 +595,7 @@ def _redirect_host_error(final_host: str) -> str:
 
 
 async def _stream_cdn_asset(source_url: str) -> tuple[bytes, str, int, int | None]:
-    """Fetch a (pre-validated) cdn.brandfetch.io asset.
+    """Fetch a (pre-validated) Logo CDN asset.
 
     Returns (data, media_type, size_bytes, status_code). Raises
     ValueError(_tool_error(...)) on any failure. Used by the bf://asset
@@ -629,7 +684,7 @@ async def _get_brand_json(identifier: str) -> dict:
     api_key = _get_api_key()
     async with httpx.AsyncClient(timeout=BRAND_API_TIMEOUT_SECONDS) as client:
         resp = await client.get(
-            f"{BRANDFETCH_API_BASE}/brands/{identifier}",
+            f"{BRANDFETCH_API_BASE}/brands/{_path_segment(identifier)}",
             headers={"Authorization": f"Bearer {api_key}"},
         )
     if not resp.is_success:
@@ -716,8 +771,9 @@ async def brand_search(query: str) -> str:
     Returns a ranked list of matches. Each match contains:
     - `brandId` (str): Brandfetch's internal ID.
     - `domain` (str): The brand's primary domain. Pass this to `get_brand`
-      (one brand, interactive card) or `get_brand_data` (several brands,
-      or data for a task) to fetch full details.
+      (one brand, interactive card), `get_brand_data` (one brand's data
+      for a task) or `get_brands` (several brands in one call) to fetch
+      its details.
     - `name` (str): Display name.
     - `icon` (str): CDN URL to a small representation of the brand, suitable
       for autocomplete-style UIs. Display-only: embed it as returned (e.g. in
@@ -739,7 +795,7 @@ async def brand_search(query: str) -> str:
     with get_brand on the chosen domain — on MCP Apps hosts it renders an
     interactive card with logo preview, download, and copy-URL actions.
     When several results feed one deliverable (a logo wall, a table, a
-    slide), follow up with get_brand_data per brand instead — same data,
+    slide), follow up with one get_brands call for all of them instead —
     no card.
 
     Args:
@@ -772,14 +828,16 @@ BRAND_FETCHED_EVENT = "mcp.brand.fetched"
 BRAND_CARD_SERVED_EVENT = "mcp.brand-card.served"
 
 _BRAND_IDENTIFIER_DOC = (
-    'A domain ("nike.com"), an email address at one ("owner@acme.example" '
-    'resolves to the brand behind acme.example), a ticker ("NKE"), an ISIN '
-    '("US6541061031"), or a crypto symbol ("BTC").'
+    'A domain ("nike.com"), a website URL on one '
+    '("https://www.nike.com/en/help"), an email address at one '
+    '("owner@acme.example" resolves to the brand behind acme.example), a '
+    'ticker ("NKE"), an ISIN ("US6541061031"), or a crypto symbol ("BTC").'
 )
 
 # Description blocks shared verbatim by get_brand and get_brand_data: the two tools
 # return the same response, so everything about the lookup, the payload, the URL
 # rules and the errors is written once. Only the steering paragraphs differ.
+# get_brands returns the same URLs, so it shares the URL blocks too.
 _BRAND_LOOKUP_DOC = """\
 Call this directly when you have a confident identifier — either from a
 prior `brand_search` result, or from your own knowledge for well-known
@@ -792,7 +850,10 @@ crypto: "BTC", "ETH". An identifier that contains "@" is read as an email
 address and resolved to the brand behind its registrable domain: an
 address at nike.com gives Nike. Mailbox-provider domains resolve like any
 other domain. You judge whether the domain is the contact's company — the
-API does not.
+API does not. A website URL is read as the brand behind its host
+("https://www.nike.com/en/help" → Nike, and "nike.com/en/help" without a
+scheme too): scheme, "www.", path and query all fall away, so pass the URL
+you have rather than trimming it yourself.
 
 For clean brand name lookups, prefer brand_search followed by this tool —
 those are more reliable for unambiguous queries.
@@ -823,7 +884,7 @@ Returns a brand object containing:
   `location`, and `kind` (public | private | etc.).
 """
 
-_BRAND_URL_RULES_DOC = """\
+_BRAND_URL_VERBATIM_DOC = """\
 **IMPORTANT — use all URLs exactly as returned:**
 Every URL in the response (logo `src` fields, image URLs, etc.) must be
 used verbatim. Do not modify, rewrite, or substitute any part of them —
@@ -831,7 +892,9 @@ including the `?c=` query parameter. That token is a per-request
 credential issued by the API specifically for this response; replacing it
 with any other client ID (including one from context or memory) will break
 the URL.
+"""
 
+_BRAND_ASSET_DOWNLOAD_DOC = """\
 To download asset bytes, fetch the `src` URL directly (curl/requests)
 whenever your environment can reach cdn.brandfetch.io — that keeps the
 bytes out of the conversation. On claude.ai a blocked fetch means
@@ -839,9 +902,16 @@ bytes out of the conversation. On claude.ai a blocked fetch means
 (Settings > Capabilities): tell the user to add it — or, on
 Team/Enterprise plans, to ask an Owner/Admin — before generating
 anything that embeds brand images; the experience is much better with
-it. Clients that support MCP resource reads can otherwise use the
+it."""
+
+_BRAND_URL_RULES_DOC = (
+    _BRAND_URL_VERBATIM_DOC
+    + "\n"
+    + _BRAND_ASSET_DOWNLOAD_DOC
+    + """ Clients that support MCP resource reads can otherwise use the
 `resource_link` blocks this tool returns (`bf://asset/{domain}/{type}`).
 """
+)
 
 _BRAND_ERRORS_DOC = """\
 Errors:
@@ -862,12 +932,12 @@ colors, missing company info), report it with send_feedback (category
 
 _GET_BRAND_DESCRIPTION = (
     """\
-Show a brand to the user. Looks up full brand data by domain, email
-address, stock ticker, ISIN, or crypto symbol and, on MCP Apps hosts
-(claude.ai, Claude Desktop), renders it as an interactive brand profile
-card in the conversation: live logo preview with variant/format switchers
-and one-click Download / Copy URL, plus tabs for colors, fonts, images,
-company facts and brand voice.
+Show a brand to the user. Looks up full brand data by domain,
+website URL, email address, stock ticker, ISIN, or crypto symbol
+and, on MCP Apps hosts (claude.ai, Claude Desktop), renders it as an
+interactive brand profile card in the conversation: live logo preview
+with variant/format switchers and one-click Download / Copy URL, plus
+tabs for colors, fonts, images, company facts and brand voice.
 
 Use this when the user wants to SEE, view, explore or pick from ONE brand
 inside the conversation:
@@ -883,11 +953,12 @@ buttons already hand the user the exact file and a ready-to-use URL.
 
 Use `get_brand_data` instead — same lookup, same response, no card — when
 the brand data is an INPUT to something you are producing rather than the
-thing the user wants to look at: several brands assembled into a logo
-wall, table, slide or comparison; content, code or documents generated
-from the data; or background on what a company does. Never call this
-tool once per brand for a multi-brand request: each call renders its own
-card.
+thing the user wants to look at: content, code or documents generated
+from the data, or background on what a company does. For several brands
+assembled into a logo wall, table, slide or comparison, use `get_brands`:
+one call for all of them.
+Never call this tool once per brand for a multi-brand request: each call
+renders its own card.
 
 """
     + _BRAND_LOOKUP_DOC
@@ -908,14 +979,16 @@ the card simply ignore it.
 
 _GET_BRAND_DATA_DESCRIPTION = (
     """\
-Fetch a brand's data by domain, email address, stock ticker, ISIN, or
-crypto symbol — as data, with no interactive card. Same lookup, same
-response and same credentialed asset URLs as `get_brand`.
+Fetch a brand's data by domain, website URL, email address, stock
+ticker, ISIN, or crypto symbol — as data, with no interactive card. Same
+lookup, same response and same credentialed asset URLs as `get_brand`.
 
 Use this when the data FEEDS A TASK rather than a display:
 - several brands — logo walls, comparison tables, customer or partner
-  slides, lists of companies: call it once per brand (calls can run in
-  parallel) and assemble the result yourself,
+  slides, lists of companies: call `get_brands` once with all of them
+  instead. Call this tool for a brand whose full record you need
+  (`get_brands` returns a compact one), or once per brand (calls can run
+  in parallel) when `get_brands` is refused for the plan,
 - generating content or code from brand data — HTML/CSS using the brand
   colors, a deck or document embedding the logo, design tokens, on-brand
   copy,
@@ -952,7 +1025,7 @@ async def _fetch_brand(identifier: str, *, card: bool = False) -> ToolResult:
     api_key = _get_api_key()
     async with httpx.AsyncClient(timeout=BRAND_API_TIMEOUT_SECONDS) as client:
         resp = await client.get(
-            f"{BRANDFETCH_API_BASE}/brands/{identifier}",
+            f"{BRANDFETCH_API_BASE}/brands/{_path_segment(identifier)}",
             headers={"Authorization": f"Bearer {api_key}"},
         )
     payload = {
@@ -1030,6 +1103,263 @@ async def get_brand_data(
 ) -> ToolResult:
     """The same brand lookup as get_brand, without the interactive card."""
     return await _fetch_brand(identifier)
+
+
+BRAND_BATCH_FETCHED_EVENT = "mcp.brand-batch.fetched"
+# Below the batch API's 100, so that a full batch's result stays inline in MCP clients, which
+# move a long tool result out of the conversation (Claude Code: past 50,000 characters).
+BRAND_BATCH_MAX_IDENTIFIERS = 25
+# Items the API did not answer this time, which a repeat of the same request may answer.
+_BATCH_RETRY_STATUSES = {413, 500, 504}
+
+_GET_BRANDS_DESCRIPTION = (
+    f"""\
+Fetch several brands in one call: up to {BRAND_BATCH_MAX_IDENTIFIERS} identifiers, one compact
+record per brand, no interactive card. For a longer list, call it again
+with the rest; calls can run in parallel.
+"""
+    + """
+Use this whenever a task involves two or more brands — a logo wall, a
+comparison table, customer or partner slides, a list of companies to
+enrich: one call with all of them, not one `get_brand_data` call per
+brand. Use `get_brand_data` for a single brand or for a brand's full
+record, and `get_brand` when the user wants to see one brand.
+
+Batch lookups need a paid plan or prepaid credits. On a free plan the
+call is refused and nothing is charged: fetch the brands with
+`get_brand_data` instead, one call per brand (calls can run in parallel).
+
+Each identifier is read the way `get_brand_data` reads one — a domain, a
+website URL on it, an email address at it, a stock ticker, an ISIN or a
+crypto symbol, auto-resolved in the order domain → ticker → ISIN → crypto.
+Set `identifier_type` when every identifier is of one kind: an
+exchange-suffixed ticker such as "BHP.AX" is otherwise read as a domain.
+For a name whose domain you are unsure of, use `brand_search` first.
+
+Returns JSON `{"results": [...]}` with one entry per identifier, in the
+order sent, each carrying the `identifier` and a `status`:
+- 200: `brand` is a compact record — `id`, `name`, `domain`, `claimed`,
+  `description`; `logos`, the brand's `logo`, `symbol` and `icon` assets
+  (types as in `get_brand_data`), each with its `theme` and `formats`
+  (`format`, `src`, and `width`/`height` for raster files); `colors`
+  (`hex`, `type`); `fonts` (`name`, `type`, `origin`); and `company`
+  (`employees`, `foundedYear`, `kind`, `location`, `industries` by name).
+  Banners and other images, social links, the long description and logos
+  of type `other` are left out: call `get_brand_data` for a brand when
+  the task needs them.
+- 202 (`code` "crawl_queued"): not indexed yet. Brandfetch has queued it
+  for indexing, so ask for these again later; they are also listed in
+  `askAgainLater`. To get one of them now, call `get_brand_data` with it,
+  which crawls a new brand while it waits.
+- 400: not a valid identifier; `message` says why.
+- 404: no brand for this identifier. Try `brand_search` with the
+  company's name.
+- 413, 500, 504: not answered this time; they are also listed in
+  `retryNow`. Ask for them again — after a 413, in a smaller batch.
+
+Each brand returned (200) uses one API credit. Every other result is
+free, and an identifier repeated in one call — or the same domain spelled
+twice — is charged once.
+
+"""
+    + _BRAND_URL_VERBATIM_DOC
+    + "\n"
+    + _BRAND_ASSET_DOWNLOAD_DOC
+    + """
+
+Errors that refuse the whole call, with nothing charged:
+- 403 "paid plan required": use `get_brand_data` once per brand, as above.
+  Account state, not a bug: never report it with send_feedback.
+- 429: fewer API credits remain than this call could use; the message says
+  how many remain. Ask for at most that many brands, or tell the user to
+  add credits. Account state, not a bug: never report it with
+  send_feedback.
+- 403 (any other): the plan has no API credits, or the key lacks access.
+  Do not retry; tell the user to check their plan.
+- 400: the request itself was malformed, e.g. an empty identifier; the
+  message names it.
+
+If the returned data is visibly wrong or stale, report it with
+send_feedback (category "data-quality"), including the brand's domain.
+"""
+)
+
+
+def _pick(record: dict, fields: tuple[str, ...]) -> dict:
+    """The named fields of `record` that carry a value."""
+    return {field: record[field] for field in fields if record.get(field) is not None}
+
+
+def _batch_brand_record(brand: dict) -> dict:
+    """The compact record get_brands returns for a brand: what multi-brand work reads."""
+    company = brand.get("company") or {}
+    logos = []
+    for logo in brand.get("logos") or []:
+        formats = [
+            _pick(fmt, ("format", "src", "width", "height", "background"))
+            for fmt in logo.get("formats") or []
+            if fmt.get("src")
+        ]
+        if logo.get("type") in ASSET_URL_ALLOWED_TYPES and formats:
+            logos.append({**_pick(logo, ("type", "theme")), "formats": formats})
+    location = _pick(company.get("location") or {}, ("city", "state", "country", "countryCode"))
+    return {
+        **_pick(brand, ("id", "name", "domain", "claimed", "description")),
+        "logos": logos,
+        "colors": [_pick(color, ("hex", "type")) for color in brand.get("colors") or []],
+        "fonts": [_pick(font, ("name", "type", "origin")) for font in brand.get("fonts") or []],
+        "company": {
+            **_pick(company, ("employees", "foundedYear", "kind")),
+            **({"location": location} if location else {}),
+            "industries": [
+                industry["name"]
+                for industry in company.get("industries") or []
+                if industry.get("name")
+            ],
+        },
+    }
+
+
+def _batch_output(resp: httpx.Response) -> dict | None:
+    """get_brands' result for a batch the API answered, or None for a body that is no batch."""
+    try:
+        items = resp.json()["results"]
+    except (json.JSONDecodeError, KeyError, TypeError):
+        return None
+    if not isinstance(items, list):
+        return None
+
+    results = []
+    ask_again_later = []
+    retry_now = []
+    for item in items:
+        identifier = item.get("identifier")
+        # A typed identifier comes back as the {type, value} the request sent.
+        if isinstance(identifier, dict):
+            identifier = identifier.get("value")
+        status = item.get("status")
+        result = {"identifier": identifier, "status": status}
+        if status == 200:
+            result["brand"] = _batch_brand_record(item.get("brand") or {})
+        else:
+            result.update(_pick(item, ("code", "message")))
+        if status == 202:
+            ask_again_later.append(identifier)
+        elif status in _BATCH_RETRY_STATUSES:
+            retry_now.append(identifier)
+        results.append(result)
+
+    return {
+        "results": results,
+        **({"askAgainLater": ask_again_later} if ask_again_later else {}),
+        **({"retryNow": retry_now} if retry_now else {}),
+    }
+
+
+def _batch_error_message(resp: httpx.Response) -> str:
+    """The tool error for a batch the API did not answer item by item."""
+    status, body = resp.status_code, resp.text
+    if status == 400:
+        try:
+            detail = json.loads(body).get("message") or body
+        except (json.JSONDecodeError, AttributeError):
+            detail = body
+        return (
+            f"The batch was refused before any lookup, so nothing was charged: {detail}. "
+            "Fix the identifiers and call get_brands again."
+        )
+    if status == 403 and resp.headers.get("x-bf-error") == "paid_plan_required":
+        return (
+            "Batch lookups need a paid plan or prepaid credits, and the plan behind this "
+            "API key has neither, so nothing was looked up or charged. Fetch the brands "
+            "with get_brand_data instead, one call per brand (calls can run in "
+            "parallel); each brand it returns uses one credit, as it would here. This "
+            "is the account's plan state, not a fault, so do not report it with "
+            f"send_feedback. Batch lookups come with any paid plan at {DASHBOARD_URL} ."
+        )
+    if status == 429:
+        try:
+            parsed = json.loads(body)
+        except json.JSONDecodeError:
+            parsed = None
+        if isinstance(parsed, dict):
+            remaining, required = parsed.get("remaining"), parsed.get("required")
+            # With no credits left at all, the generic quota-exhausted message below applies.
+            if isinstance(remaining, int) and isinstance(required, int) and remaining > 0:
+                return (
+                    f"Not enough API credits left for this batch: it could use up to "
+                    f"{required} credits and {remaining} remain, so nothing was looked up "
+                    f"or charged. Call get_brands again with at most {remaining} of these "
+                    f"brands, or tell the user to add credits. {ACCOUNT_STATE_NOTE}"
+                )
+    return _error_message(status, body, "The batch Brand API was not found.")
+
+
+@mcp.tool(
+    description=_GET_BRANDS_DESCRIPTION,
+    annotations={
+        "title": "Get Brands (Batch)",
+        "readOnlyHint": True,
+        "destructiveHint": False,
+        "idempotentHint": True,
+        "openWorldHint": True,
+    },
+)
+async def get_brands(
+    identifiers: Annotated[
+        list[str],
+        Field(
+            min_length=1,
+            max_length=BRAND_BATCH_MAX_IDENTIFIERS,
+            description=(
+                f"The brands to fetch, 1 to {BRAND_BATCH_MAX_IDENTIFIERS}, each identified as for "
+                "get_brand_data. " + _BRAND_IDENTIFIER_DOC
+            ),
+        ),
+    ],
+    identifier_type: Annotated[
+        Literal["domain", "ticker", "isin", "crypto"] | None,
+        Field(
+            description=(
+                "The kind every identifier is, to skip auto-detection — e.g. 'ticker' "
+                "for a list like ['BHP.AX', 'VOD.L'], which would otherwise be read as "
+                "domains. With 'domain', pass bare domains rather than URLs or email "
+                "addresses. Omit it for a mixed list."
+            ),
+        ),
+    ] = None,
+) -> str:
+    """Several brands in one batch Brand API call, answered as compact records."""
+    api_key = _get_api_key()
+    batch = (
+        [{"type": identifier_type, "value": identifier} for identifier in identifiers]
+        if identifier_type
+        else identifiers
+    )
+    async with httpx.AsyncClient(timeout=BRAND_API_TIMEOUT_SECONDS) as client:
+        resp = await client.post(
+            f"{BRANDFETCH_API_BASE}/brands/batch",
+            headers={"Authorization": f"Bearer {api_key}"},
+            json={"identifiers": batch},
+        )
+    output = _batch_output(resp) if resp.is_success else None
+    _publish_event(
+        BRAND_BATCH_FETCHED_EVENT,
+        {
+            "count": len(identifiers),
+            "identifierType": identifier_type,
+            "success": output is not None,
+            "statusCode": resp.status_code,
+            **(
+                {"statuses": dict(Counter(str(r["status"]) for r in output["results"]))}
+                if output
+                else {}
+            ),
+        },
+    )
+    if output is None:
+        raise ValueError(_batch_error_message(resp))
+    return json.dumps(output, ensure_ascii=False, separators=(",", ":"))
 
 
 @mcp.tool(
@@ -1159,7 +1489,13 @@ async def get_brand_context(domain: str) -> str:
       blend them into a generic "everyone."
     - `positioning.products_and_services[]`: each entry has `name`, `type`
       ("product" | "service"), and `description`. Use to ground specific
-      claims and avoid hallucinating offerings the brand doesn't have.
+      claims and avoid hallucinating offerings the brand doesn't have. Entries
+      may also carry `category`, `features[]` (what a customer can do with
+      the offering, each starting with a verb: "Manage inventory"), `tags[]`,
+      `url` (the offering's page) and `pricing` (`model`, `free_tier`,
+      `starting_price` with `currency` and `unit`, `plans[]`, `url`). These are
+      null (the lists may instead be empty) when the brand's site doesn't state
+      them: never fill a null `pricing` with an estimate.
     - `brand.voice.summary`: prose description of the brand's tone, suitable
       as a system-prompt preamble when generating copy.
     - `brand.voice.attributes`: positive descriptors (e.g. "warm", "witty").
@@ -1170,6 +1506,12 @@ async def get_brand_context(domain: str) -> str:
       utilitarian"). Useful for image-generation prompts or describing the
       brand's aesthetic. For actual color codes, fonts, or logo files, call
       `get_brand` instead.
+    - `competition.competitors[]`: up to five named competitors, most direct
+      first, each with `name`, `domain`, `type` ("direct" | "indirect"),
+      `category`, `positioning` and `overlap[]` (why it competes). An empty
+      list means none could be identified, which is normal for small local
+      businesses; `competition: null` means the context predates the field.
+      Pass a competitor's `domain` to `get_brand` for its logo and colors.
 
     Note that this is generated content — language may occasionally be
     flowery or non-English. Treat it as a strong starting point, not gospel.
@@ -1177,12 +1519,20 @@ async def get_brand_context(domain: str) -> str:
     products, non-English output), report it with send_feedback (category
     "data-quality"), including the domain.
 
+    A domain seen for the first time is generated on the spot, which can take
+    up to a minute. This tool waits for it; if the context is still being
+    generated when it stops waiting, the error says so: call this tool again
+    in about 30 seconds, by when it should be ready.
+
     Errors:
+    - Still being generated: call again in about 30 seconds (see above).
     - 503: Service temporarily unavailable. Retry once after a brief delay.
       If it persists, fall back to `get_brand` for the objective subset and
       tell the user that subjective brand context is currently unavailable.
-    - 404: No context available for this domain. Try `brand_search` to find
-      a canonical domain, then retry.
+    - 422: The brand's site blocks automated access, so no context can be
+      generated for it. Do not retry; use `get_brand` for the objective subset.
+    - 404: No context could be generated for this domain. Try `brand_search`
+      to find a canonical domain, then retry.
     - 403: Authentication, access tier, or no-credits plan. Do not retry;
       tell the user to check their plan. Account state, not a bug: never
       report it with send_feedback.
@@ -1191,18 +1541,20 @@ async def get_brand_context(domain: str) -> str:
       working. Account state, not a bug: never report it with send_feedback.
 
     Args:
-        domain: The brand's exact domain, lowercase, no scheme or path
-            (e.g. "microsoft.com", "digitec.ch", "fleurdepains.ch"), or an
-            email address on the brand's domain — the API resolves it to the
-            registrable domain, a mailbox provider's as much as a company's.
-            If you only have a brand name, call `brand_search` first.
+        domain: The brand's domain ("microsoft.com", "digitec.ch"), a website
+            URL on it ("https://www.microsoft.com/en-us/surface"), or an email
+            address on it — the API resolves each to the registrable domain, a
+            mailbox provider's as much as a company's. If you only have a brand
+            name, call `brand_search` first.
     """
-    api_key = _get_api_key()
+    url = f"{BRANDFETCH_API_BASE}/context/{_path_segment(domain)}"
+    headers = {"Authorization": f"Bearer {_get_api_key()}"}
+    deadline = time.monotonic() + CONTEXT_CALL_BUDGET_SECONDS
     async with httpx.AsyncClient(timeout=BRAND_API_TIMEOUT_SECONDS) as client:
-        resp = await client.get(
-            f"{BRANDFETCH_API_BASE}/context/{domain.strip()}",
-            headers={"Authorization": f"Bearer {api_key}"},
-        )
+        resp = await client.get(url, headers=headers)
+        if _context_generating(resp):
+            cached = await _generated_context(client, url, headers, deadline)
+            resp = resp if cached is None else cached
     _publish_event(
         "mcp.brand-context.fetched",
         {
@@ -1211,6 +1563,19 @@ async def get_brand_context(domain: str) -> str:
             "statusCode": resp.status_code,
         },
     )
+    if _context_generating(resp):
+        raise ValueError(
+            f'The brand context for "{domain}" is still being generated. Call '
+            "get_brand_context again in about 30 seconds; it should be ready then. "
+            "Meanwhile get_brand_data returns the brand's logos, colors, fonts "
+            "and company data."
+        )
+    if resp.status_code == 422:
+        raise ValueError(
+            f'No brand context can be generated for "{domain}": its site blocks '
+            "automated access, so it cannot be read. Do not retry. get_brand_data "
+            "still returns the brand's logos, colors, fonts and company data."
+        )
     if not resp.is_success:
         raise ValueError(
             _error_message(
@@ -1220,6 +1585,30 @@ async def get_brand_context(domain: str) -> str:
             )
         )
     return resp.text
+
+
+def _context_generating(resp: httpx.Response) -> bool:
+    return resp.status_code == 503 and resp.headers.get("x-bf-error") == "generation_in_progress"
+
+
+async def _generated_context(
+    client: httpx.AsyncClient, url: str, headers: dict[str, str], deadline: float
+) -> httpx.Response | None:
+    """The context from the cache once its generation lands, or None if it has not by `deadline`."""
+    while deadline - time.monotonic() > CONTEXT_POLL_INTERVAL_SECONDS:
+        await asyncio.sleep(CONTEXT_POLL_INTERVAL_SECONDS)
+        try:
+            cached = await client.get(
+                url,
+                headers=headers,
+                params={"cachedOnly": "true"},
+                timeout=deadline - time.monotonic(),
+            )
+        except httpx.TimeoutException:
+            return None
+        if cached.status_code != 204:
+            return cached
+    return None
 
 
 @mcp.tool(
@@ -1255,8 +1644,9 @@ async def build_logo_urls(
 
     If you need to actually download or process an asset (save to disk, read
     pixel data, attach to an email, etc.), use `get_brand_data` (or
-    `get_brand`) instead. The CDN URLs embedded in their responses carry
-    per-request credentials that allow programmatic access.
+    `get_brand`, or `get_brands` for several brands) instead. The CDN URLs
+    embedded in their responses carry per-request credentials that allow
+    programmatic access.
 
     Use this tool when you want to:
     - Embed brand logos directly in a web page or UI component
@@ -1335,9 +1725,9 @@ async def build_logo_urls(
     urls: list[str] = []
     for ident in identifiers:
         if identifier_type is not None:
-            base = f"https://cdn.brandfetch.io/{identifier_type}/{ident}"
+            base = f"{LOGO_CDN_ORIGIN}/{identifier_type}/{ident}"
         else:
-            base = f"https://cdn.brandfetch.io/{ident}"
+            base = f"{LOGO_CDN_ORIGIN}/{ident}"
         url = f"{base}/{suffix}" if suffix else base
         urls.append(f"{url}{query}")
 
@@ -1634,8 +2024,8 @@ async def send_feedback(
         csp=ResourceCSP(
             # Download button fetches asset bytes from the CDN (connect-src);
             # the logo preview <img> loads from it too (img-src).
-            connect_domains=["https://cdn.brandfetch.io"],
-            resource_domains=["https://cdn.brandfetch.io"],
+            connect_domains=[LOGO_CDN_ORIGIN],
+            resource_domains=[LOGO_CDN_ORIGIN],
         ),
         permissions=ResourcePermissions(clipboard_write={}),
         prefers_border=True,
@@ -1674,7 +2064,7 @@ async def oauth_protected_resource_mcp(request: Request):
             "authorization_servers": [OAUTH_SERVER_URL],
             "bearer_methods_supported": ["header"],
             "resource_documentation": "https://developers.brandfetch.com/docs/mcp",
-            "resource_metadata": f"{OAUTH_WELL_KNOWN_URL}/mcp",
+            "resource_metadata": OAUTH_WELL_KNOWN_MCP_URL,
         }
     )
 

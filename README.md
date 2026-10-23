@@ -14,7 +14,8 @@ the Brandfetch API.
 | -------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
 | `brand_search`       | Search for brands by name using Brandfetch's search index.                                                                      |
 | `get_brand`          | Look up full brand data by domain, email, ticker, ISIN, or crypto symbol; renders the interactive brand card on MCP Apps hosts. |
-| `get_brand_data`     | The same brand data with no card — for logo walls, multi-brand work, and data that feeds generated content.                     |
+| `get_brand_data`     | The same brand data with no card — for data that feeds generated content, or one brand's full record.                           |
+| `get_brands`         | Up to 25 brands in one call, as compact records with no card — for logo walls, comparison tables, and lists of companies.       |
 | `enrich_transaction` | Identify a merchant brand from a credit-card or bank-statement string.                                                          |
 | `get_brand_context`  | Get LLM-ready brand context for a domain — voice, audience, positioning, style.                                                 |
 | `build_logo_urls`    | Construct Brandfetch Logo CDN URLs for one or more brands (no API call).                                                        |
@@ -26,9 +27,10 @@ On hosts that support the [MCP Apps extension](https://modelcontextprotocol.io/d
 (claude.ai, Claude Desktop, ...), `get_brand` results render as an interactive
 brand card: logo preview, format switcher (SVG/PNG/WebP/...), download and
 copy-URL actions. Hosts without Apps support fall back to the regular JSON tool
-result. `get_brand_data` returns the same brand data without the card, so a
-logo wall of six brands is six data calls rather than six cards; the model picks
-between the two by their descriptions. The widget source lives in
+result. `get_brand_data` returns the same brand data without the card, and
+`get_brands` fetches several brands in one call, so a logo wall of six brands is
+one batch call rather than six cards; the model picks between the three by their
+descriptions. The widget source lives in
 [`ui/`](./ui/) and is served by the server as the
 `ui://brandfetch/brand-card.html` resource.
 
@@ -84,12 +86,17 @@ with no token and complete the authorization flow in the browser.
 
 ## Quota errors
 
-`get_brand`, `get_brand_data`, `enrich_transaction`, and `get_brand_context` consume API credits
-from your plan; `brand_search` and `build_logo_urls` don't and keep working
-when your credits run out.
+`get_brand`, `get_brand_data`, `get_brands`, `enrich_transaction`, and `get_brand_context` consume
+API credits from your plan; `brand_search` and `build_logo_urls` don't and keep working
+when your credits run out. `get_brands` uses one credit per brand it returns; every
+other result is free.
 
 - **429 "API quota exhausted"** — your key has used all of its API credits.
   Check usage or upgrade in the [Brandfetch dashboard](https://developers.brandfetch.com).
+- **429 "Not enough API credits left for this batch"** — `get_brands` asked for more
+  brands than your key has credits left; nothing was charged. Ask for fewer brands.
+- **403 "Batch lookups need a paid plan or prepaid credits"** — `get_brands` is not
+  available on the free plan; `get_brand_data` fetches the same brands one at a time.
 - **403 "Forbidden"** — the key has no available API credits or lacks access
   to that endpoint. The key itself may be valid, so check your plan and key
   status in the dashboard before rotating it.

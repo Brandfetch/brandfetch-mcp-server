@@ -1,6 +1,7 @@
 """get_brand and get_brand_data are one lookup with two presentations: the card
-tool steers single-brand viewing, the data tool steers multi-brand and
-data-as-input work, and everything about the response is documented once."""
+tool steers single-brand viewing, the data tool steers data-as-input work, both
+hand multi-brand work to get_brands, and everything about the response is
+documented once."""
 
 import asyncio
 import json
@@ -53,7 +54,27 @@ def test_steering_splits_one_brand_to_view_from_many_brands_as_input():
     assert "`view`" not in data
 
 
-def test_other_tools_route_multi_brand_work_to_get_brand_data():
+def test_multi_brand_work_goes_to_one_get_brands_call():
+    tools = {t.name: t.description or "" for t in asyncio.run(main.mcp.list_tools())}
+    instructions = main.mcp.instructions or ""
+
+    assert "use `get_brands`" in tools["get_brand"]
+    assert "call `get_brands` once with all of them" in tools["get_brand_data"]
+    assert "one get_brands call for all of them" in tools["brand_search"]
+    assert "`get_brands` for several brands" in tools["build_logo_urls"]
+    assert "a logo wall of six brands is one get_brands call" in instructions
+
+
+def test_get_brand_data_stays_the_fallback_when_get_brands_is_refused():
+    tools = {t.name: t.description or "" for t in asyncio.run(main.mcp.list_tools())}
+    instructions = main.mcp.instructions or ""
+
+    assert "when `get_brands` is refused for the plan" in tools["get_brand_data"]
+    assert "use `get_brand_data` once per brand" in tools["get_brands"]
+    assert "fall back to one get_brand_data call per brand" in instructions
+
+
+def test_other_tools_point_single_brand_data_at_get_brand_data():
     tools = {t.name: t.description or "" for t in asyncio.run(main.mcp.list_tools())}
     assert "get_brand_data" in tools["brand_search"]
     assert "get_brand_data" in tools["build_logo_urls"]

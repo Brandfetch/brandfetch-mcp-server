@@ -11,8 +11,9 @@ def test_app_loads():
     assert "*.brandfetch.io" in (mcp.instructions or "")
     # ...and route visual/asset intents to the interactive card (PRD-5044)
     assert "interactive brand card" in (mcp.instructions or "")
-    # ...and multi-brand / data-input intents to the card-free sibling
+    # ...and data-input intents to the card-free sibling, multi-brand ones to the batch
     assert "get_brand_data" in (mcp.instructions or "")
+    assert "get_brands" in (mcp.instructions or "")
     # ...and toward proactive feedback (PRD-4952)
     assert "send_feedback" in (mcp.instructions or "")
 
@@ -224,3 +225,27 @@ def test_openai_apps_challenge_served_as_plain_text():
     response = asyncio.run(openai_apps_challenge(None))
     assert response.media_type == "text/plain"
     assert response.body.decode() == OPENAI_APPS_CHALLENGE_TOKEN
+
+
+def test_the_401_challenge_leads_to_the_metadata_of_the_endpoint_the_client_called():
+    """RFC 9728: a client uses the metadata only if its `resource` is the URL it called."""
+    import re
+    from urllib.parse import urlparse
+
+    import httpx
+
+    from src.main import MCP_BASE_URL, app
+
+    async def discover():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            refusal = await client.post("/mcp", json={})
+            challenge = refusal.headers["www-authenticate"]
+            url = re.search(r'resource_metadata="([^"]+)"', challenge)[1]
+            return refusal, url, await client.get(urlparse(url).path)
+
+    refusal, url, metadata = asyncio.run(discover())
+
+    assert refusal.status_code == 401
+    assert url.startswith(f"{MCP_BASE_URL}/")
+    assert metadata.json()["resource"] == f"{MCP_BASE_URL}/mcp"

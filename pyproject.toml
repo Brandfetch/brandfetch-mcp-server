@@ -1,13 +1,16 @@
 [project]
 name = "brandfetch-mcp-server"
-version = "1.5.0"
+version = "1.6.2"
 description = "Brandfetch MCP Server - Brand data for AI assistants"
 requires-python = ">=3.11,<3.12"
 dependencies = [
     "boto3>=1.34.0",
     # 3.2.0 is the first release carrying both `fastmcp.apps` and the middleware `on_initialize`
-    # hook; an older resolution fails on import, before the server starts.
-    "fastmcp>=3.2.0",
+    # hook; an older resolution fails on import, before the server starts. 4.x moves to MCP SDK 2,
+    # whose clients connect through `server/discover` without sending the initialize that
+    # ClientConnectionMiddleware publishes from, and whose initialize result omits the
+    # io.modelcontextprotocol/ui extension the brand card renders through.
+    "fastmcp>=3.2.0,<4",
     "httpx>=0.27.0",
     "uvicorn>=0.30.0",
 ]
@@ -15,9 +18,9 @@ dependencies = [
 [dependency-groups]
 dev = [
     "pytest>=9.0.3",
-    "ruff>=0.15.11",
+    "ruff==0.15.11",  # must equal required-version in ruff.toml and public/ruff.toml
 ]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]
-testpaths = ["tests"]
+testpaths = ["tests", "infrastructure/tests"]

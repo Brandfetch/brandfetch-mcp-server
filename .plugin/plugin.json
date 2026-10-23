@@ -1,8 +1,8 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "brandfetch",
-  "version": "1.5.0",
-  "description": "Search brands and retrieve design assets, company data, and other brand context from Brandfetch's API.",
+  "version": "1.6.2",
+  "description": "Search brands and pull logos, colors and company data from Brandfetch.",
   "author": { "name": "Brandfetch", "url": "https://brandfetch.com" },
   "homepage": "https://docs.brandfetch.com/mcp/overview",
   "repository": "https://github.com/Brandfetch/brandfetch-mcp-server",

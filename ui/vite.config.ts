@@ -8,7 +8,7 @@ export default defineConfig({
     // server as the ui://brandfetch/brand-card.html resource.
     outDir: '../src/ui',
     emptyOutDir: true,
-    rollupOptions: {
+    rolldownOptions: {
       input: 'brand-card.html',
     },
   },
