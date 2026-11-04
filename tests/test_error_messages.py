@@ -7,7 +7,6 @@ import pytest
 
 from src.main import DASHBOARD_URL, _error_message
 
-
 QUOTA_BODY = json.dumps({"message": "API key quota exceeded", "quota": 250, "used": 251})
 
 

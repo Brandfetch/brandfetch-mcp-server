@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from typing import ClassVar
 
 import httpx
 import pytest
@@ -153,7 +154,7 @@ QUEUED = {"code": "crawl_queued", "message": "This brand is being indexed. Reque
 class _FakeAsyncClient:
     """Stands in for httpx.AsyncClient: records each POST and answers it with `response`."""
 
-    posts: list[dict] = []
+    posts: ClassVar[list[dict]] = []
     response: httpx.Response
 
     def __init__(self, *args, **kwargs):

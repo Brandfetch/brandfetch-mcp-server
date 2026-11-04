@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from typing import ClassVar
 
 import httpx
 import pytest
@@ -52,8 +53,8 @@ class _FakeAsyncClient:
     """Stands in for httpx.AsyncClient: answers each GET with the next queued response, taking the
     seconds queued with it; a GET slower than its timeout times out instead."""
 
-    answers: list[tuple[httpx.Response, float]] = []
-    gets: list[dict] = []
+    answers: ClassVar[list[tuple[httpx.Response, float]]] = []
+    gets: ClassVar[list[dict]] = []
 
     def __init__(self, *args, **kwargs):
         pass

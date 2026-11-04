@@ -5,7 +5,7 @@ export default defineConfig({
   plugins: [viteSingleFile()],
   build: {
     // The built single-file artifact is committed and served by the Python
-    // server as the ui://brandfetch/brand-card.html resource.
+    // server as the ui://brandfetch/brand-card.<hash>.html resource.
     outDir: '../src/ui',
     emptyOutDir: true,
     rolldownOptions: {

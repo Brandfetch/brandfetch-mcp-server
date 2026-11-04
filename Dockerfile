@@ -1,6 +1,6 @@
-FROM python:3.11-slim-bookworm
+FROM python:3.14-slim-trixie
 
-COPY --from=ghcr.io/astral-sh/uv:0.12.19 /uv /uvx /bin/
+COPY --from=ghcr.io/astral-sh/uv:0.13.6 /uv /uvx /bin/
 
 WORKDIR /app
 

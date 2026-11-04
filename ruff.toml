@@ -1,4 +1,8 @@
 # Formatting config mirrored from the monorepo root (Brandfetch-API/ruff.toml):
 # 100 columns, ruff pinned so a release cannot change what CI enforces.
 line-length = 100
-required-version = "==0.15.11"
+required-version = "==0.17.3"
+
+[lint.per-file-ignores]
+# Publishing an analytics event must never fail the tool call it reports on.
+"src/utils/events.py" = ["BLE001"]

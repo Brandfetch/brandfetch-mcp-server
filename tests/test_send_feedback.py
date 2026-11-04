@@ -1,5 +1,6 @@
 import asyncio
 import json
+from typing import ClassVar
 
 import pytest
 
@@ -22,7 +23,7 @@ class _FakeResponse:
 class _FakeAsyncClient:
     """Stands in for httpx.AsyncClient; records posts on the class."""
 
-    posts: list[tuple[str, dict]] = []
+    posts: ClassVar[list[tuple[str, dict]]] = []
     status_code = 200
 
     def __init__(self, *args, **kwargs):

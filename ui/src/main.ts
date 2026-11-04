@@ -192,6 +192,22 @@ function el<K extends keyof HTMLElementTagNameMap>(
   return node
 }
 
+/** Hosts that withhold clipboard-write from the frame (ChatGPT) refuse the
+ * Clipboard API, so the value is shown selected for a keyboard copy. */
+function showManualCopy(text: string): void {
+  const panel = $('manual-copy')
+  const input = $<HTMLInputElement>('manual-copy-value')
+  const isMac = /Mac|iPhone|iPad/.test(navigator.userAgent)
+  $('manual-copy-hint').textContent = `Press ${isMac ? '⌘C' : 'Ctrl+C'} to copy`
+  input.value = text
+  panel.classList.remove('hidden')
+  input.focus()
+  input.select()
+  const hide = () => panel.classList.add('hidden')
+  input.oncopy = () => setTimeout(hide, 600)
+  input.onblur = hide
+}
+
 async function copyToClipboard(
   text: string,
   button: HTMLButtonElement,
@@ -201,10 +217,10 @@ async function copyToClipboard(
   try {
     await navigator.clipboard.writeText(text)
     button.textContent = doneLabel
+    setTimeout(() => (button.textContent = label), 1500)
   } catch {
-    button.textContent = 'Copy failed'
+    showManualCopy(text)
   }
-  setTimeout(() => (button.textContent = label), 1500)
 }
 
 /** Copy with the design-spec feedback: the given label element briefly reads "Copied". */
@@ -212,9 +228,11 @@ function copyWithLabelFeedback(text: string, labelEl: HTMLElement): void {
   const original = labelEl.textContent
   navigator.clipboard
     .writeText(text)
-    .then(() => (labelEl.textContent = 'Copied'))
-    .catch(() => (labelEl.textContent = 'Copy failed'))
-  setTimeout(() => (labelEl.textContent = original), 1200)
+    .then(() => {
+      labelEl.textContent = 'Copied'
+      setTimeout(() => (labelEl.textContent = original), 1200)
+    })
+    .catch(() => showManualCopy(text))
 }
 
 function formatBytes(bytes: number): string {
@@ -381,6 +399,13 @@ async function downloadAsset(
         })
         return result.isError ? 'declined' : 'ok'
       }
+    }
+    // Sandboxes without allow-downloads (ChatGPT's) drop the in-page download
+    // below without an error, so a host that can open links opens the asset
+    // in the browser, where the user saves it.
+    if (app.getHostCapabilities()?.openLinks) {
+      openExternal(src)
+      return 'ok'
     }
     // Hosts without ui/download-file: try an in-page blob download. Silently
     // ignored in sandboxes without allow-downloads, but works elsewhere.

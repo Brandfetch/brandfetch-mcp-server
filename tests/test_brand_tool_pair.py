@@ -8,6 +8,7 @@ import json
 
 import httpx
 import pytest
+from fastmcp import Client
 
 from src import main
 
@@ -139,3 +140,47 @@ def test_both_tools_return_the_same_result(published):
     data = asyncio.run(main.get_brand_data("nike.com"))
 
     assert card.content == data.content
+
+
+# What ChatGPT puts in the _meta of a tools/call (values shortened).
+_CHATGPT_META = {"openai/session": "v1/abc", "openai/userAgent": "Mozilla/5.0"}
+
+
+@pytest.fixture
+def brand_with_logos(published, monkeypatch):
+    brand = {
+        "domain": "nike.com",
+        "logos": [
+            {"type": "logo", "formats": [{"format": "svg", "src": "https://cdn.test/l.svg"}]},
+            {"type": "icon", "formats": [{"format": "png", "src": "https://cdn.test/i.png"}]},
+        ],
+    }
+    monkeypatch.setattr(
+        _FakeAsyncClient,
+        "response",
+        httpx.Response(
+            200,
+            text=json.dumps(brand),
+            request=httpx.Request("GET", "https://api.example/brands/nike.com"),
+        ),
+    )
+
+
+def _content_types(tool: str, meta: dict | None = None) -> list[str]:
+    async def call():
+        async with Client(main.mcp) as client:
+            result = await client.call_tool(tool, {"identifier": "nike.com"}, meta=meta)
+            return [block.type for block in result.content]
+
+    return asyncio.run(call())
+
+
+@pytest.mark.parametrize("tool", ["get_brand", "get_brand_data"])
+def test_asset_links_are_attached_for_other_clients(brand_with_logos, tool):
+    assert _content_types(tool) == ["text", "resource_link", "resource_link"]
+
+
+@pytest.mark.parametrize("tool", ["get_brand", "get_brand_data"])
+def test_chatgpt_gets_no_asset_links(brand_with_logos, tool):
+    # ChatGPT asks the user to approve each link, then reruns the tool.
+    assert _content_types(tool, meta=_CHATGPT_META) == ["text"]

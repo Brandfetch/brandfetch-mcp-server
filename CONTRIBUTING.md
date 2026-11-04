@@ -19,7 +19,7 @@ sure it fits before you invest the work.
 
 ## Development
 
-Requires [uv](https://docs.astral.sh/uv/) and Python 3.11.
+Requires [uv](https://docs.astral.sh/uv/) and Python 3.14.
 
 ```bash
 uv sync                 # install dependencies

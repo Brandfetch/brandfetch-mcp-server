@@ -928,6 +928,35 @@
       .hidden {
         display: none !important;
       }
+      /* Shown when the host refuses clipboard access: the value, selected,
+         for the user to copy with the keyboard. */
+      .manual-copy {
+        position: fixed;
+        left: 12px;
+        right: 12px;
+        bottom: 12px;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 8px 10px;
+        background: var(--bg);
+        border: var(--stroke) solid var(--border-strong);
+        border-radius: var(--r-md);
+        font-size: var(--size-body);
+      }
+      .manual-copy input {
+        flex: 1;
+        min-width: 0;
+        font: inherit;
+        color: var(--fg);
+        background: transparent;
+        border: none;
+        outline: none;
+      }
+      .manual-copy span {
+        color: var(--fg-muted);
+        white-space: nowrap;
+      }
     </style>
   </head>
   <body>
@@ -1076,6 +1105,11 @@
     </div>
 
     <div id="error" class="error hidden"></div>
+
+    <div id="manual-copy" class="manual-copy hidden" role="status">
+      <input id="manual-copy-value" readonly aria-label="Value to copy" />
+      <span id="manual-copy-hint"></span>
+    </div>
 
     <script type="module" src="/src/main.ts"></script>
   </body>

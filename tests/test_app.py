@@ -1,5 +1,7 @@
 import asyncio
 
+import pytest
+
 
 def test_app_loads():
     """Build the FastMCP app."""
@@ -36,9 +38,64 @@ def test_brand_card_ui_resource_registered():
 
     assert card.mime_type == "text/html;profile=mcp-app"
     ui = (card.meta or {})["ui"]
-    assert ui["csp"]["connectDomains"] == ["https://cdn.brandfetch.io"]
-    assert ui["csp"]["resourceDomains"] == ["https://cdn.brandfetch.io"]
+    cdns = ["https://cdn.brandfetch.io", "https://asset.brandfetch.io"]
+    assert ui["csp"]["connectDomains"] == cdns
+    assert ui["csp"]["resourceDomains"] == cdns
+    assert "domain" not in ui
+    assert card.meta["openai/widgetDomain"] == "https://mcp.brandfetch.io"
     assert "clipboardWrite" in ui["permissions"]
+
+
+def test_brand_card_uri_names_the_build_it_serves():
+    """A rebuilt card gets a new URI, which ChatGPT fetches afresh."""
+    import hashlib
+
+    from src.main import _BRAND_CARD_PATH, BRAND_CARD_URI
+
+    digest = hashlib.sha256(_BRAND_CARD_PATH.read_bytes()).hexdigest()[:12]
+    assert BRAND_CARD_URI == f"ui://brandfetch/brand-card.{digest}.html"
+
+
+@pytest.mark.parametrize(
+    "uri",
+    ["ui://brandfetch/brand-card.html", "ui://brandfetch/brand-card.0123456789ab.html"],
+    ids=["unversioned", "earlier-build"],
+)
+def test_a_card_uri_a_host_kept_serves_the_current_card(uri):
+    """Hosts holding a card URI from an earlier tools/list still get the card, framed alike."""
+    from fastmcp import Client
+
+    from src.main import BRAND_CARD_URI, mcp
+
+    async def read(target: str):
+        async with Client(mcp) as client:
+            return (await client.read_resource_mcp(target)).contents[0]
+
+    kept, current = asyncio.run(read(uri)), asyncio.run(read(BRAND_CARD_URI))
+    assert kept.mimeType == current.mimeType == "text/html;profile=mcp-app"
+    assert kept.text == current.text
+    assert kept.meta == current.meta
+    assert kept.meta["ui"]["csp"]["connectDomains"]
+
+
+def test_brand_card_lets_chatgpt_open_its_links():
+    """ChatGPT trusts openExternal targets only from openai/widgetCSP.redirect_domains."""
+    from src.main import BRAND_CARD_URI, mcp
+
+    resources = asyncio.run(mcp.list_resources())
+    card = next(r for r in resources if str(r.uri) == BRAND_CARD_URI)
+
+    widget_csp = (card.meta or {})["openai/widgetCSP"]
+    ui_csp = card.meta["ui"]["csp"]
+    assert widget_csp["connect_domains"] == ui_csp["connectDomains"]
+    assert widget_csp["resource_domains"] == ui_csp["resourceDomains"]
+    assert widget_csp["redirect_domains"] == [
+        "https://brandfetch.com",
+        "https://www.brandfetch.com",
+        "https://fonts.google.com",
+        "https://cdn.brandfetch.io",
+        "https://asset.brandfetch.io",
+    ]
 
 
 def test_get_brand_declares_brand_card_app():
@@ -49,6 +106,7 @@ def test_get_brand_declares_brand_card_app():
     get_brand = next(t for t in tools if t.name == "get_brand")
 
     assert (get_brand.meta or {})["ui"]["resourceUri"] == BRAND_CARD_URI
+    assert get_brand.meta["openai/outputTemplate"] == BRAND_CARD_URI
     # The optional `view` deep-link opens the card on a specific tab.
     schema = get_brand.parameters
     view = schema["properties"]["view"]

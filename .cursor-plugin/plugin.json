@@ -1,7 +1,7 @@
 {
   "name": "brandfetch",
   "displayName": "Brandfetch",
-  "version": "1.6.2",
+  "version": "1.7.0",
   "description": "Search brands and pull logos, colors and company data from Brandfetch.",
   "author": { "name": "Brandfetch" },
   "homepage": "https://brandfetch.com/developers/mcp",

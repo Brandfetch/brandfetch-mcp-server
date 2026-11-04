@@ -4,8 +4,9 @@ Source of the interactive brand card that MCP Apps hosts (claude.ai, Claude
 Desktop, ...) render in place of `get_brand` results. Built with
 [`@modelcontextprotocol/ext-apps`](https://www.npmjs.com/package/@modelcontextprotocol/ext-apps)
 and bundled by vite + `vite-plugin-singlefile` into one self-contained HTML
-file the Python server serves as the `ui://brandfetch/brand-card.html`
-resource.
+file the Python server serves as the `ui://brandfetch/brand-card.<hash>.html`
+resource, named after a hash of the built file so ChatGPT fetches each new
+build.
 
 ## Build
 

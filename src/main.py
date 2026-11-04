@@ -1,29 +1,31 @@
 import asyncio
-import contextvars
 import base64
+import contextvars
+import hashlib
 import json
 import os
 import re
 import time
 import tomllib
-from pathlib import Path
 from collections import Counter
 from collections.abc import Awaitable, Callable
+from pathlib import Path
 from typing import Annotated, Literal
-
-from pydantic import Field
 from urllib.parse import parse_qsl, quote, unquote, urlparse
 
+import httpx
 from fastmcp import FastMCP
 from fastmcp.apps import AppConfig, ResourceCSP, ResourcePermissions
+from fastmcp.apps.config import app_config_to_meta_dict
 from fastmcp.resources import ResourceContent, ResourceResult
+from fastmcp.server.dependencies import get_context
 from fastmcp.server.middleware import Middleware, MiddlewareContext
 from fastmcp.tools.tool import ToolResult
-import httpx
 from mcp.types import InitializeRequest, InitializeResult, ResourceLink, TextContent
+from pydantic import Field
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.middleware.cors import CORSMiddleware
-from starlette.requests import Request
+from starlette.requests import ClientDisconnect, Request
 from starlette.responses import JSONResponse, PlainTextResponse, Response
 from starlette.routing import Route
 
@@ -33,6 +35,9 @@ BRANDFETCH_API_BASE = os.environ.get("BRANDFETCH_API_BASE_URL", "https://api.bra
 # The Logo CDN that API signs its asset URLs for: both belong to one environment.
 LOGO_CDN_HOST = os.environ.get("LOGO_CDN_DOMAIN_NAME", "cdn.brandfetch.io")
 LOGO_CDN_ORIGIN = f"https://{LOGO_CDN_HOST}"
+# Brand images and logo files the REST API stores itself are served from the asset CDN.
+ASSET_CDN_HOST = os.environ.get("ASSET_CDN_DOMAIN_NAME", "asset.brandfetch.io")
+ASSET_CDN_ORIGIN = f"https://{ASSET_CDN_HOST}"
 MCP_BASE_URL = os.environ.get("MCP_BASE_URL", "https://mcp.brandfetch.io")
 OAUTH_PROTECTED_RESOURCE_PATH = "/.well-known/oauth-protected-resource"
 OAUTH_WELL_KNOWN_URL = f"{MCP_BASE_URL}{OAUTH_PROTECTED_RESOURCE_PATH}"
@@ -151,8 +156,21 @@ ASSET_FETCH_CHUNK_SIZE = 64 * 1024
 # the io.modelcontextprotocol/ui extension (claude.ai, Claude Desktop, ...).
 # The artifact is built from ui/ (vite single-file) and committed under src/
 # so it ships with the existing Dockerfile COPY and public-repo mirror.
-BRAND_CARD_URI = "ui://brandfetch/brand-card.html"
 _BRAND_CARD_PATH = Path(__file__).parent / "ui" / "brand-card.html"
+BRAND_CARD_STABLE_URI = "ui://brandfetch/brand-card.html"
+# ChatGPT keeps the card it first fetched for a URI, so each build gets its own.
+BRAND_CARD_DIGEST = hashlib.sha256(_BRAND_CARD_PATH.read_bytes()).hexdigest()[:12]
+BRAND_CARD_URI = f"ui://brandfetch/brand-card.{BRAND_CARD_DIGEST}.html"
+BRAND_CARD_ANY_BUILD_URI = "ui://brandfetch/brand-card.{digest}.html"
+BRAND_CARD_CDN_ORIGINS = [LOGO_CDN_ORIGIN, ASSET_CDN_ORIGIN]
+# Pages the card opens with openExternal: Brandfetch's site, Google Fonts
+# specimens and the asset URLs themselves.
+BRAND_CARD_REDIRECT_ORIGINS = [
+    "https://brandfetch.com",
+    "https://www.brandfetch.com",
+    "https://fonts.google.com",
+    *BRAND_CARD_CDN_ORIGINS,
+]
 ASSET_ALLOWED_MEDIA_TYPES = {
     "image/svg+xml",
     "image/png",
@@ -199,7 +217,7 @@ def _decode_bearer_token(token: str) -> tuple[str, str, str]:
         padded = encoded + "=" * (-len(encoded) % 4)
         payload = json.loads(base64.urlsafe_b64decode(padded).decode("utf-8"))
         return payload.get("k", ""), payload.get("c", ""), payload.get("o", "")
-    except Exception:
+    except (ValueError, AttributeError, RecursionError):  # undecodable, not an object, too deep
         return token, "", ""
 
 
@@ -294,7 +312,8 @@ class RpcMethodLogMiddleware(BaseHTTPMiddleware):
                 elif payload.get("method") == "initialize":
                     detail = f" client={payload.get('params', {}).get('clientInfo')} capabilities={payload.get('params', {}).get('capabilities')}"
                 print(f"[rpc] {payload.get('method')}{detail}", flush=True)
-            except Exception:
+            # Not JSON, not an object (a batch, positional params), too deep, or the client left.
+            except (ValueError, AttributeError, RecursionError, ClientDisconnect):
                 print("[rpc] <unparseable body>", flush=True)
         return await call_next(request)
 
@@ -607,8 +626,9 @@ async def _stream_cdn_asset(source_url: str) -> tuple[bytes, str, int, int | Non
     status_code: int | None = None
 
     try:
-        async with httpx.AsyncClient(timeout=ASSET_FETCH_TIMEOUT_SECONDS) as client:
-            async with client.stream(
+        async with (
+            httpx.AsyncClient(timeout=ASSET_FETCH_TIMEOUT_SECONDS) as client,
+            client.stream(
                 "GET",
                 source_url,
                 headers={
@@ -616,54 +636,55 @@ async def _stream_cdn_asset(source_url: str) -> tuple[bytes, str, int, int | Non
                     "Accept": "image/*",
                 },
                 follow_redirects=True,
-            ) as response:
-                status_code = response.status_code
+            ) as response,
+        ):
+            status_code = response.status_code
 
-                final_host = (urlparse(str(response.url)).hostname or "").lower()
-                if final_host not in ASSET_URL_ALLOWED_HOSTS:
-                    raise ValueError(_redirect_host_error(final_host))
+            final_host = (urlparse(str(response.url)).hostname or "").lower()
+            if final_host not in ASSET_URL_ALLOWED_HOSTS:
+                raise ValueError(_redirect_host_error(final_host))
 
-                if not response.is_success:
+            if not response.is_success:
+                raise ValueError(
+                    _tool_error(
+                        "fetch_failed",
+                        f"upstream returned HTTP {response.status_code} for '{source_url}'",
+                    )
+                )
+
+            content_length = response.headers.get("Content-Length")
+            if content_length:
+                try:
+                    content_length_bytes = int(content_length)
+                except ValueError:
+                    content_length_bytes = None
+                if content_length_bytes is not None and content_length_bytes > ASSET_MAX_BYTES:
                     raise ValueError(
                         _tool_error(
-                            "fetch_failed",
-                            f"upstream returned HTTP {response.status_code} for '{source_url}'",
+                            "asset_too_large",
+                            f"asset exceeds {ASSET_MAX_BYTES} bytes; request a smaller variant via build_logo_urls",
                         )
                     )
 
-                content_length = response.headers.get("Content-Length")
-                if content_length:
-                    try:
-                        content_length_bytes = int(content_length)
-                    except ValueError:
-                        content_length_bytes = None
-                    if content_length_bytes is not None and content_length_bytes > ASSET_MAX_BYTES:
-                        raise ValueError(
-                            _tool_error(
-                                "asset_too_large",
-                                f"asset exceeds {ASSET_MAX_BYTES} bytes; request a smaller variant via build_logo_urls",
-                            )
-                        )
+            media_type = _normalize_media_type(response.headers.get("Content-Type"))
+            if not media_type:
+                raise ValueError(
+                    _tool_error(
+                        "fetch_failed",
+                        "upstream returned unsupported or missing image Content-Type",
+                    )
+                )
 
-                media_type = _normalize_media_type(response.headers.get("Content-Type"))
-                if not media_type:
+            async for chunk in response.aiter_bytes(chunk_size=ASSET_FETCH_CHUNK_SIZE):
+                total_size += len(chunk)
+                if total_size > ASSET_MAX_BYTES:
                     raise ValueError(
                         _tool_error(
-                            "fetch_failed",
-                            "upstream returned unsupported or missing image Content-Type",
+                            "asset_too_large",
+                            f"asset exceeds {ASSET_MAX_BYTES} bytes; request a smaller variant via build_logo_urls",
                         )
                     )
-
-                async for chunk in response.aiter_bytes(chunk_size=ASSET_FETCH_CHUNK_SIZE):
-                    total_size += len(chunk)
-                    if total_size > ASSET_MAX_BYTES:
-                        raise ValueError(
-                            _tool_error(
-                                "asset_too_large",
-                                f"asset exceeds {ASSET_MAX_BYTES} bytes; request a smaller variant via build_logo_urls",
-                            )
-                        )
-                    chunks.append(chunk)
+                chunks.append(chunk)
     except ValueError:
         raise
     except httpx.TimeoutException as exc:
@@ -712,6 +733,21 @@ def _resolve_asset_src(brand: dict, asset_type: str) -> str | None:
             if src:
                 return src
     return None
+
+
+def _is_chatgpt_call() -> bool:
+    """Whether the tool call being served comes from ChatGPT.
+
+    ChatGPT stamps every tools/call with `openai/*` keys in its `_meta`
+    (openai/session, openai/userAgent, ...). The request is the only reliable
+    signal: a call can land on a fresh Lambda that never saw its initialize.
+    """
+    try:
+        meta = get_context().request_context.meta
+    except (RuntimeError, AttributeError):
+        return False
+    extra = (meta.model_extra or {}) if meta else {}
+    return any(key.startswith("openai/") for key in extra)
 
 
 def _asset_resource_links(brand: dict) -> list[ResourceLink]:
@@ -1048,10 +1084,17 @@ async def _fetch_brand(identifier: str, *, card: bool = False) -> ToolResult:
     # Attach resource_link blocks (one per available asset type) so the client
     # can read the image bytes on demand via bf://asset/{domain}/{type} instead
     # of fetching the CDN directly. Links are cheap; bytes load only on read.
-    try:
-        links = _asset_resource_links(resp.json())
-    except (json.JSONDecodeError, ValueError):
-        links = []
+    # Not for ChatGPT: it asks the user to approve "materializing" every link a
+    # tool returns and then runs the tool a second time (a second credit),
+    # while its card already shows the assets from their CDN URLs.
+    links: list[ResourceLink] = []
+    if not _is_chatgpt_call():
+        try:
+            links = _asset_resource_links(resp.json())
+        except (json.JSONDecodeError, ValueError):
+            # Links are a convenience: a body they cannot be read from still
+            # answers the call, as text alone.
+            links = []
     return ToolResult(content=[TextContent(type="text", text=resp.text), *links])
 
 
@@ -1065,6 +1108,8 @@ async def _fetch_brand(identifier: str, *, card: bool = False) -> ToolResult:
         "openWorldHint": True,
     },
     app=AppConfig(resource_uri=BRAND_CARD_URI),
+    # ChatGPT's own pointer from a tool to its card template.
+    meta={"openai/outputTemplate": BRAND_CARD_URI},
 )
 async def get_brand(
     identifier: Annotated[str, Field(description=_BRAND_IDENTIFIER_DOC)],
@@ -2011,30 +2056,71 @@ async def send_feedback(
     )
 
 
-@mcp.resource(
-    BRAND_CARD_URI,
-    name="Brand card UI",
-    description=(
+_BRAND_CARD_RESOURCE = {
+    "name": "Brand card UI",
+    "description": (
         "Interactive brand profile card rendered in place of get_brand "
         "results by MCP Apps hosts: logo preview with download and copy-URL "
         "actions, plus tabs for colors, fonts, images, company "
         "firmographics, and on-demand brand context."
     ),
-    app=AppConfig(
+    "app": AppConfig(
         csp=ResourceCSP(
-            # Download button fetches asset bytes from the CDN (connect-src);
-            # the logo preview <img> loads from it too (img-src).
-            connect_domains=[LOGO_CDN_ORIGIN],
-            resource_domains=[LOGO_CDN_ORIGIN],
+            # Download button fetches asset bytes from the CDNs (connect-src);
+            # logo previews and brand images load from them too (img-src).
+            connect_domains=BRAND_CARD_CDN_ORIGINS,
+            resource_domains=BRAND_CARD_CDN_ORIGINS,
         ),
         permissions=ResourcePermissions(clipboard_write={}),
         prefers_border=True,
     ),
-)
+    "meta": {
+        # ChatGPT requires a dedicated, per-plugin origin for a submitted
+        # plugin's UI. ui.domain's format is host-specific (Claude expects a
+        # claudemcpcontent.com subdomain), so it goes only under ChatGPT's key.
+        "openai/widgetDomain": MCP_BASE_URL,
+        # ChatGPT opens links to redirect_domains without a confirmation and
+        # reads them only from this legacy key, which repeats ui.csp.
+        "openai/widgetCSP": {
+            "connect_domains": BRAND_CARD_CDN_ORIGINS,
+            "resource_domains": BRAND_CARD_CDN_ORIGINS,
+            "redirect_domains": BRAND_CARD_REDIRECT_ORIGINS,
+        },
+    },
+}
+
+
+@mcp.resource(BRAND_CARD_URI, **_BRAND_CARD_RESOURCE)
 def brand_card_ui() -> str:
     """Serve the built single-file brand-card app (mimeType auto-resolves to
     text/html;profile=mcp-app for ui:// URIs)."""
     return _BRAND_CARD_PATH.read_text(encoding="utf-8")
+
+
+# Hosts that keep a tool's card URI from an earlier tools/list (claude.ai)
+# re-read it by that URI, so the stable name and every earlier build's URI
+# keep serving the latest build.
+@mcp.resource(BRAND_CARD_STABLE_URI, **_BRAND_CARD_RESOURCE)
+def brand_card_ui_stable() -> str:
+    return brand_card_ui()
+
+
+# A template's reads carry no resource metadata of their own, so the card's
+# mime type and CSP go on the content.
+@mcp.resource(BRAND_CARD_ANY_BUILD_URI, **_BRAND_CARD_RESOURCE)
+def brand_card_ui_any_build(digest: str) -> ResourceResult:
+    return ResourceResult(
+        [
+            ResourceContent(
+                brand_card_ui(),
+                mime_type="text/html;profile=mcp-app",
+                meta={
+                    **_BRAND_CARD_RESOURCE["meta"],
+                    "ui": app_config_to_meta_dict(_BRAND_CARD_RESOURCE["app"]),
+                },
+            )
+        ]
+    )
 
 
 async def health(request: Request):

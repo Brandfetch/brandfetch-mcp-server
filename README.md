@@ -24,7 +24,7 @@ the Brandfetch API.
 ## Interactive brand card (MCP Apps)
 
 On hosts that support the [MCP Apps extension](https://modelcontextprotocol.io/docs/extensions/apps)
-(claude.ai, Claude Desktop, ...), `get_brand` results render as an interactive
+(claude.ai, Claude Desktop, ChatGPT, ...), `get_brand` results render as an interactive
 brand card: logo preview, format switcher (SVG/PNG/WebP/...), download and
 copy-URL actions. Hosts without Apps support fall back to the regular JSON tool
 result. `get_brand_data` returns the same brand data without the card, and
@@ -32,7 +32,8 @@ result. `get_brand_data` returns the same brand data without the card, and
 one batch call rather than six cards; the model picks between the three by their
 descriptions. The widget source lives in
 [`ui/`](./ui/) and is served by the server as the
-`ui://brandfetch/brand-card.html` resource.
+`ui://brandfetch/brand-card.<hash>.html` resource, named after a hash of
+the built file so ChatGPT fetches each new build.
 
 ## Quick start (hosted server)
 
@@ -81,6 +82,12 @@ Add to `~/.cursor/mcp.json` (or the project `.cursor/mcp.json`):
 }
 ```
 
+### ChatGPT
+
+In ChatGPT, add a custom app (developer mode) with the server URL
+`https://mcp.brandfetch.io/mcp` and OAuth authentication, then sign in with your
+Brandfetch account.
+
 Clients that support OAuth can instead point at `https://mcp.brandfetch.io/mcp`
 with no token and complete the authorization flow in the browser.
 
@@ -128,7 +135,7 @@ uv run uvicorn src.main:app --host 0.0.0.0 --port 8080
 
 ## Development
 
-Requires [uv](https://docs.astral.sh/uv/) and Python 3.11.
+Requires [uv](https://docs.astral.sh/uv/) and Python 3.14.
 
 ```bash
 uv sync                 # install dependencies

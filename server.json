@@ -3,7 +3,7 @@
   "name": "io.brandfetch/brandfetch",
   "title": "Brandfetch",
   "description": "Search brands and pull logos, colors and company data from Brandfetch.",
-  "version": "1.6.2",
+  "version": "1.7.0",
   "websiteUrl": "https://docs.brandfetch.com/mcp/overview",
   "repository": {
     "url": "https://github.com/Brandfetch/brandfetch-mcp-server",
