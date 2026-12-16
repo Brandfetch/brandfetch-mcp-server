@@ -217,7 +217,7 @@ def _decode_bearer_token(token: str) -> tuple[str, str, str]:
         padded = encoded + "=" * (-len(encoded) % 4)
         payload = json.loads(base64.urlsafe_b64decode(padded).decode("utf-8"))
         return payload.get("k", ""), payload.get("c", ""), payload.get("o", "")
-    except (ValueError, AttributeError, RecursionError):  # undecodable, not an object, too deep
+    except ValueError, AttributeError, RecursionError:  # undecodable, not an object, too deep
         return token, "", ""
 
 
@@ -313,7 +313,7 @@ class RpcMethodLogMiddleware(BaseHTTPMiddleware):
                     detail = f" client={payload.get('params', {}).get('clientInfo')} capabilities={payload.get('params', {}).get('capabilities')}"
                 print(f"[rpc] {payload.get('method')}{detail}", flush=True)
             # Not JSON, not an object (a batch, positional params), too deep, or the client left.
-            except (ValueError, AttributeError, RecursionError, ClientDisconnect):
+            except ValueError, AttributeError, RecursionError, ClientDisconnect:
                 print("[rpc] <unparseable body>", flush=True)
         return await call_next(request)
 
@@ -744,7 +744,7 @@ def _is_chatgpt_call() -> bool:
     """
     try:
         meta = get_context().request_context.meta
-    except (RuntimeError, AttributeError):
+    except RuntimeError, AttributeError:
         return False
     extra = (meta.model_extra or {}) if meta else {}
     return any(key.startswith("openai/") for key in extra)
@@ -1091,7 +1091,7 @@ async def _fetch_brand(identifier: str, *, card: bool = False) -> ToolResult:
     if not _is_chatgpt_call():
         try:
             links = _asset_resource_links(resp.json())
-        except (json.JSONDecodeError, ValueError):
+        except json.JSONDecodeError, ValueError:
             # Links are a convenience: a body they cannot be read from still
             # answers the call, as text alone.
             links = []
@@ -1269,7 +1269,7 @@ def _batch_output(resp: httpx.Response) -> dict | None:
     """get_brands' result for a batch the API answered, or None for a body that is no batch."""
     try:
         items = resp.json()["results"]
-    except (json.JSONDecodeError, KeyError, TypeError):
+    except json.JSONDecodeError, KeyError, TypeError:
         return None
     if not isinstance(items, list):
         return None
@@ -1307,7 +1307,7 @@ def _batch_error_message(resp: httpx.Response) -> str:
     if status == 400:
         try:
             detail = json.loads(body).get("message") or body
-        except (json.JSONDecodeError, AttributeError):
+        except json.JSONDecodeError, AttributeError:
             detail = body
         return (
             f"The batch was refused before any lookup, so nothing was charged: {detail}. "
