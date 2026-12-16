@@ -8,6 +8,8 @@ the Brandfetch API.
 - Learn more: **https://brandfetch.com/developers/mcp**
 - Full documentation: **https://docs.brandfetch.com/mcp/overview**
 
+[![Add to Kiro](https://kiro.dev/images/add-to-kiro.svg)](https://kiro.dev/launch/mcp/add?name=brandfetch&config=%7B%22url%22%3A%22https%3A//mcp.brandfetch.io/mcp%22%2C%22disabled%22%3Afalse%2C%22autoApprove%22%3A%5B%5D%7D)
+
 ## Tools
 
 | Tool                 | Description                                                                                                                     |
@@ -143,6 +145,13 @@ uv run pytest           # run the tests
 uv run ruff check .     # lint
 uv run ruff format .    # format
 ```
+
+## Privacy and support
+
+- Privacy policy: https://brandfetch.com/privacy
+- Terms: https://brandfetch.com/terms
+- Help and support: https://brandfetch.com/developers/contact
+- Bugs and wrong brand data: open an issue in this repository, or use the `send_feedback` tool from your AI client.
 
 ## License
 
