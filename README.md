@@ -1,4 +1,6 @@
 # Brandfetch MCP Server
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-brandfetch-brandfetch-mcp-server-100fec33/badge.svg)](https://www.tensorblock.co/mcp/servers/github-brandfetch-brandfetch-mcp-server-100fec33)
+
 
 The official [Model Context Protocol](https://modelcontextprotocol.io) server for
 [Brandfetch](https://brandfetch.com). It gives AI assistants access to brand
