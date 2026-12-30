@@ -2,6 +2,9 @@
 # 100 columns, ruff pinned so a release cannot change what CI enforces.
 line-length = 100
 required-version = "==0.17.3"
+# The monorepo formats with ruff's default target. Beside a pyproject.toml ruff
+# takes the target from `requires-python` instead, and formats differently.
+target-version = "py311"
 
 [lint.per-file-ignores]
 # Publishing an analytics event must never fail the tool call it reports on.
