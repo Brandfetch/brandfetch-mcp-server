@@ -217,7 +217,10 @@ class TestRequest:
         assert api.posts == [
             {
                 "url": BATCH_URL,
-                "headers": {"Authorization": "Bearer test-key"},
+                "headers": {
+                    "Authorization": "Bearer test-key",
+                    "User-Agent": f"Brandfetch-MCP/{main.SERVER_VERSION}",
+                },
                 "json": {"identifiers": ["nike.com"]},
             }
         ]

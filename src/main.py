@@ -18,7 +18,7 @@ from fastmcp import FastMCP
 from fastmcp.apps import AppConfig, ResourceCSP, ResourcePermissions
 from fastmcp.apps.config import app_config_to_meta_dict
 from fastmcp.resources import ResourceContent, ResourceResult
-from fastmcp.server.dependencies import get_context
+from fastmcp.server.dependencies import get_context, get_http_request
 from fastmcp.server.middleware import Middleware, MiddlewareContext
 from fastmcp.tools.tool import ToolResult
 from mcp.types import InitializeRequest, InitializeResult, ResourceLink, TextContent
@@ -150,6 +150,8 @@ BRAND_API_TIMEOUT_SECONDS = 35.0
 CONTEXT_POLL_INTERVAL_SECONDS = 5.0
 CONTEXT_CALL_BUDGET_SECONDS = 50.0
 ASSET_FETCH_USER_AGENT = "Brandfetch-MCP/1.0 (asset-fetch)"
+BRAND_API_USER_AGENT = f"Brandfetch-MCP/{SERVER_VERSION}"
+CLIENT_USER_AGENT_MAX_CHARS = 200
 ASSET_FETCH_CHUNK_SIZE = 64 * 1024
 
 # MCP Apps (SEP-1865): interactive brand card rendered by hosts that support
@@ -319,12 +321,17 @@ class RpcMethodLogMiddleware(BaseHTTPMiddleware):
 
 
 SIGNUP_URL = "https://developers.brandfetch.com/register"
+ISSUES_URL = "https://github.com/Brandfetch/brandfetch-mcp-server/issues"
 DASHBOARD_URL = "https://developers.brandfetch.com"
+AGENT_ACCESS_URL = "https://api.brandfetch.io/v2/agents/access"
 MISSING_CREDENTIALS_MESSAGE = (
     "Missing API credentials. Authenticate via OAuth when adding the Brandfetch "
     "connector.\n\n"
     f"Don't have an API key yet? Sign up for free at {SIGNUP_URL} . "
-    "The free plan includes 100 requests."
+    "The free plan includes 100 requests.\n\n"
+    f"An agent can buy an API key without an account: GET {AGENT_ACCESS_URL} describes how. "
+    f"No wallet? POST {AGENT_ACCESS_URL}/sessions?usd=N returns a payment link a person pays "
+    "by card; poll the session and collect an API key once it is paid."
 )
 
 
@@ -337,6 +344,23 @@ def _get_api_key() -> str:
 
 def _get_client_id() -> str:
     return _client_id_var.get("")
+
+
+_NOT_PRINTABLE_ASCII = re.compile(r"[^\x20-\x7e]+")
+
+
+def _brand_api_user_agent() -> str:
+    """The User-Agent of a Brand API request: this server, then the MCP client it is serving.
+
+    The client is named by the User-Agent of its own request. The name it gives in `initialize`
+    is not available here: the server keeps no session, so a tool call arrives without it.
+    """
+    try:
+        client = get_http_request().headers.get("user-agent", "")
+    except RuntimeError:  # an in-process client has no HTTP request
+        client = ""
+    client = _NOT_PRINTABLE_ASCII.sub(" ", client).strip()[:CLIENT_USER_AGENT_MAX_CHARS].strip()
+    return f"{BRAND_API_USER_AGENT} {client}" if client else BRAND_API_USER_AGENT
 
 
 def _publish_event(event_name: str, payload: dict) -> None:
@@ -364,6 +388,26 @@ def _publish_event(event_name: str, payload: dict) -> None:
     )
 
 
+def _credential_fingerprint(api_key: str) -> str:
+    """A short, non-reversible tag that tells credentials apart in logs without revealing them."""
+    return hashlib.sha256(api_key.encode()).hexdigest()[:12] if api_key else "none"
+
+
+def _log_connection(client_name: str, client_version: str) -> None:
+    try:
+        request = get_http_request()
+        ip = request.client.host if request.client else ""
+    except RuntimeError:  # an in-process client has no HTTP request
+        ip = ""
+    print(
+        f"[initialize] client={client_name!r} version={client_version!r} "
+        f"key={_credential_fingerprint(_api_key_var.get(''))} "
+        f"clientId={_client_id_var.get('')!r} org={_org_urn_var.get('')!r} "
+        f"ip={ip or '-'}",
+        flush=True,
+    )
+
+
 class ClientConnectionMiddleware(Middleware):
     """Publish `mcp.client.connected` for each session's initialize handshake.
 
@@ -381,6 +425,7 @@ class ClientConnectionMiddleware(Middleware):
     ) -> InitializeResult:
         result = await call_next(context)
         client = getattr(context.message.params, "clientInfo", None)
+        _log_connection(getattr(client, "name", "") or "", getattr(client, "version", "") or "")
         _publish_event(
             "mcp.client.connected",
             {
@@ -706,7 +751,10 @@ async def _get_brand_json(identifier: str) -> dict:
     async with httpx.AsyncClient(timeout=BRAND_API_TIMEOUT_SECONDS) as client:
         resp = await client.get(
             f"{BRANDFETCH_API_BASE}/brands/{_path_segment(identifier)}",
-            headers={"Authorization": f"Bearer {api_key}"},
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                "User-Agent": _brand_api_user_agent(),
+            },
         )
     if not resp.is_success:
         raise ValueError(
@@ -842,7 +890,11 @@ async def brand_search(query: str) -> str:
     if client_id:
         params["c"] = client_id
     async with httpx.AsyncClient(timeout=BRAND_API_TIMEOUT_SECONDS) as client:
-        resp = await client.get(f"{BRANDFETCH_API_BASE}/search/{query.strip()}", params=params)
+        resp = await client.get(
+            f"{BRANDFETCH_API_BASE}/search/{query.strip()}",
+            params=params,
+            headers={"User-Agent": _brand_api_user_agent()},
+        )
     _publish_event(
         "mcp.brand.searched",
         {"query": query, "success": resp.is_success, "statusCode": resp.status_code},
@@ -1062,7 +1114,10 @@ async def _fetch_brand(identifier: str, *, card: bool = False) -> ToolResult:
     async with httpx.AsyncClient(timeout=BRAND_API_TIMEOUT_SECONDS) as client:
         resp = await client.get(
             f"{BRANDFETCH_API_BASE}/brands/{_path_segment(identifier)}",
-            headers={"Authorization": f"Bearer {api_key}"},
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                "User-Agent": _brand_api_user_agent(),
+            },
         )
     payload = {
         "identifier": _domain_only(identifier),
@@ -1161,7 +1216,8 @@ _GET_BRANDS_DESCRIPTION = (
     f"""\
 Fetch several brands in one call: up to {BRAND_BATCH_MAX_IDENTIFIERS} identifiers, one compact
 record per brand, no interactive card. For a longer list, call it again
-with the rest; calls can run in parallel.
+with the rest; calls can run in parallel. A lookup only reads public brand
+data: it changes nothing in the user's account or workspace.
 """
     + """
 Use this whenever a task involves two or more brands — a logo wall, a
@@ -1171,7 +1227,7 @@ brand. Use `get_brand_data` for a single brand or for a brand's full
 record, and `get_brand` when the user wants to see one brand.
 
 Batch lookups need a paid plan or prepaid credits. On a free plan the
-call is refused and nothing is charged: fetch the brands with
+call is refused and uses no credits: fetch the brands with
 `get_brand_data` instead, one call per brand (calls can run in parallel).
 
 Each identifier is read the way `get_brand_data` reads one — a domain, a
@@ -1192,19 +1248,18 @@ order sent, each carrying the `identifier` and a `status`:
   Banners and other images, social links, the long description and logos
   of type `other` are left out: call `get_brand_data` for a brand when
   the task needs them.
-- 202 (`code` "crawl_queued"): not indexed yet. Brandfetch has queued it
-  for indexing, so ask for these again later; they are also listed in
-  `askAgainLater`. To get one of them now, call `get_brand_data` with it,
-  which crawls a new brand while it waits.
+- 202: Brandfetch does not have this brand's data ready yet. Ask for
+  these again later; they are also listed in `askAgainLater`. To get one
+  of them now, call `get_brand_data` with it, which waits for the data.
 - 400: not a valid identifier; `message` says why.
 - 404: no brand for this identifier. Try `brand_search` with the
   company's name.
 - 413, 500, 504: not answered this time; they are also listed in
   `retryNow`. Ask for them again — after a 413, in a smaller batch.
 
-Each brand returned (200) uses one API credit. Every other result is
-free, and an identifier repeated in one call — or the same domain spelled
-twice — is charged once.
+API usage is metered as it is for `get_brand_data`: each brand returned
+(200) counts as one API credit, no other result counts, and an identifier
+repeated in one call — or the same domain spelled twice — counts once.
 
 """
     + _BRAND_URL_VERBATIM_DOC
@@ -1212,7 +1267,7 @@ twice — is charged once.
     + _BRAND_ASSET_DOWNLOAD_DOC
     + """
 
-Errors that refuse the whole call, with nothing charged:
+Errors that refuse the whole call, using no credits:
 - 403 "paid plan required": use `get_brand_data` once per brand, as above.
   Account state, not a bug: never report it with send_feedback.
 - 429: fewer API credits remain than this call could use; the message says
@@ -1384,7 +1439,10 @@ async def get_brands(
     async with httpx.AsyncClient(timeout=BRAND_API_TIMEOUT_SECONDS) as client:
         resp = await client.post(
             f"{BRANDFETCH_API_BASE}/brands/batch",
-            headers={"Authorization": f"Bearer {api_key}"},
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                "User-Agent": _brand_api_user_agent(),
+            },
             json={"identifiers": batch},
         )
     output = _batch_output(resp) if resp.is_success else None
@@ -1457,6 +1515,7 @@ async def enrich_transaction(transaction_label: str, country_code: str) -> str:
             headers={
                 "Authorization": f"Bearer {api_key}",
                 "Content-Type": "application/json",
+                "User-Agent": _brand_api_user_agent(),
             },
             json={
                 "transactionLabel": transaction_label,
@@ -1564,19 +1623,20 @@ async def get_brand_context(domain: str) -> str:
     products, non-English output), report it with send_feedback (category
     "data-quality"), including the domain.
 
-    A domain seen for the first time is generated on the spot, which can take
-    up to a minute. This tool waits for it; if the context is still being
-    generated when it stops waiting, the error says so: call this tool again
-    in about 30 seconds, by when it should be ready.
+    The context of a domain Brandfetch has not prepared yet can take up to a
+    minute to become available. This tool waits for it; if the context is not
+    ready when it stops waiting, the error says so: call this tool again in
+    about 30 seconds, by when it should be ready. A lookup only reads brand
+    information: it changes nothing in the user's account or workspace.
 
     Errors:
-    - Still being generated: call again in about 30 seconds (see above).
+    - Not ready yet: call again in about 30 seconds (see above).
     - 503: Service temporarily unavailable. Retry once after a brief delay.
       If it persists, fall back to `get_brand` for the objective subset and
       tell the user that subjective brand context is currently unavailable.
-    - 422: The brand's site blocks automated access, so no context can be
-      generated for it. Do not retry; use `get_brand` for the objective subset.
-    - 404: No context could be generated for this domain. Try `brand_search`
+    - 422: The brand's site blocks automated access, so no context is
+      available for it. Do not retry; use `get_brand` for the objective subset.
+    - 404: No context is available for this domain. Try `brand_search`
       to find a canonical domain, then retry.
     - 403: Authentication, access tier, or no-credits plan. Do not retry;
       tell the user to check their plan. Account state, not a bug: never
@@ -1593,7 +1653,10 @@ async def get_brand_context(domain: str) -> str:
             name, call `brand_search` first.
     """
     url = f"{BRANDFETCH_API_BASE}/context/{_path_segment(domain)}"
-    headers = {"Authorization": f"Bearer {_get_api_key()}"}
+    headers = {
+        "Authorization": f"Bearer {_get_api_key()}",
+        "User-Agent": _brand_api_user_agent(),
+    }
     deadline = time.monotonic() + CONTEXT_CALL_BUDGET_SECONDS
     async with httpx.AsyncClient(timeout=BRAND_API_TIMEOUT_SECONDS) as client:
         resp = await client.get(url, headers=headers)
@@ -1876,6 +1939,49 @@ def _is_account_state_feedback(text: str) -> bool:
     )
 
 
+_FEEDBACK_TOOL_NAME_RE = re.compile(r"[a-z][a-z0-9_]{0,63}")
+
+
+async def _feedback_sender(api_key: str) -> str | None:
+    """Who an API key belongs to, as the Brand API names them; None for a key it refuses.
+
+    The client ID and the organization a bearer token carries are whatever the
+    caller wrote, so a report is attributed to what the API answers for the key.
+    """
+    async with httpx.AsyncClient(timeout=BRAND_API_TIMEOUT_SECONDS) as client:
+        resp = await client.get(
+            f"{BRANDFETCH_API_BASE}/viewer",
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                "User-Agent": _brand_api_user_agent(),
+            },
+        )
+    # A 403 `auth_unavailable` is the API failing to look the key up, not a refusal of it.
+    if resp.status_code in (401, 403) and resp.headers.get("x-bf-error") != "auth_unavailable":
+        return None
+    resp.raise_for_status()
+    try:
+        organization = resp.json().get("organization") or {}
+    except (ValueError, AttributeError):
+        return None
+    urn = organization.get("urn")
+    if not isinstance(urn, str) or not urn:
+        return None
+    name = organization.get("name")
+    return f"{name} ({urn})" if isinstance(name, str) and name.strip() else urn
+
+
+def _feedback_declined(reason: str, message: str) -> str:
+    return json.dumps({"status": "declined", "reason": reason, "message": message})
+
+
+_FEEDBACK_UNAUTHENTICATED_MESSAGE = (
+    "Not forwarded: feedback is accepted only over a connection authenticated "
+    "with a valid Brandfetch API key. Connect through OAuth or with an API key "
+    f"(free at {SIGNUP_URL} ), or open an issue at {ISSUES_URL} ."
+)
+
+
 @mcp.tool(
     annotations={
         "title": "Send Feedback",
@@ -1924,9 +2030,12 @@ async def send_feedback(
     https://developers.brandfetch.com instead. Never include API keys, bearer
     tokens, or personal data in the message.
 
+    Feedback is accepted only over a connection authenticated with a valid
+    Brandfetch API key; a report sent without one is declined. Do not retry it.
+
     Returns a JSON acknowledgment: {"status": "received", ...}, or
-    {"status": "declined", "reason": "account_state", ...} for credit / quota
-    reports.
+    {"status": "declined", "reason": ..., ...}: "account_state" for credit /
+    quota reports, "unauthenticated" without a valid API key.
 
     Args:
         message: The feedback text. Plain text or simple markdown; messages
@@ -1945,6 +2054,34 @@ async def send_feedback(
         text = text[:FEEDBACK_MAX_CHARS] + "… [truncated]"
 
     tool = (tool_name or "").strip()
+    if not _FEEDBACK_TOOL_NAME_RE.fullmatch(tool):
+        tool = ""
+
+    api_key = _api_key_var.get("")
+    if not api_key:
+        # No message on the event: an anonymous caller's text is stored nowhere.
+        _publish_event(
+            "mcp.feedback.submitted",
+            {"category": category, "delivered": False, "declined": "unauthenticated"},
+        )
+        return _feedback_declined("unauthenticated", _FEEDBACK_UNAUTHENTICATED_MESSAGE)
+
+    try:
+        sender = await _feedback_sender(api_key)
+    except httpx.HTTPError as exc:
+        print(f"[mcp-server] feedback sender lookup failed: {exc}")
+        raise ValueError(
+            _tool_error(
+                "delivery_failed",
+                "Feedback could not be delivered. Do not retry; let the user know it failed.",
+            )
+        ) from exc
+    if not sender:
+        _publish_event(
+            "mcp.feedback.submitted",
+            {"category": category, "delivered": False, "declined": "unauthenticated"},
+        )
+        return _feedback_declined("unauthenticated", _FEEDBACK_UNAUTHENTICATED_MESSAGE)
 
     if _is_account_state_feedback(text):
         # Kept out of Slack — the event trail still records that a client
@@ -1960,34 +2097,22 @@ async def send_feedback(
                 "declined": "account_state",
             },
         )
-        return json.dumps(
-            {
-                "status": "declined",
-                "reason": "account_state",
-                "message": (
-                    "Not forwarded: credit and quota errors describe the "
-                    "account's plan, not a defect, so the Brandfetch team does "
-                    "not act on them. Tell the user to check their plan and "
-                    f"credits at {DASHBOARD_URL} . If a genuine data or tool "
-                    "problem also occurred, send it separately without the "
-                    "credit part."
-                ),
-            }
+        return _feedback_declined(
+            "account_state",
+            "Not forwarded: credit and quota errors describe the "
+            "account's plan, not a defect, so the Brandfetch team does "
+            "not act on them. Tell the user to check their plan and "
+            f"credits at {DASHBOARD_URL} . If a genuine data or tool "
+            "problem also occurred, send it separately without the "
+            "credit part.",
         )
 
-    client_id = _client_id_var.get("")
-    org_urn = _org_urn_var.get("")
     stage = os.environ.get("STAGE", "local")
 
     context_parts = [f"category: *{category}*"]
     if tool:
-        context_parts.append(f"tool: {_slack_escape(tool)}")
-    if org_urn:
-        context_parts.append(f"actor: {org_urn}")
-    elif client_id:
-        context_parts.append(f"actor: client-id {client_id}")
-    else:
-        context_parts.append("actor: anonymous")
+        context_parts.append(f"tool: {tool}")
+    context_parts.append(f"actor: {_slack_escape(sender)}")
 
     delivered = False
     webhook_url = os.environ.get("SLACK_FEEDBACK_WEBHOOK_URL", "")
@@ -1997,6 +2122,8 @@ async def send_feedback(
         # Slack notifications.
         payload = {
             "text": f"[{stage}] New MCP server feedback ({category})",
+            "unfurl_links": False,
+            "unfurl_media": False,
             "blocks": [
                 {
                     "type": "context",
@@ -2072,6 +2199,8 @@ _BRAND_CARD_RESOURCE = {
             resource_domains=BRAND_CARD_CDN_ORIGINS,
         ),
         permissions=ResourcePermissions(clipboard_write={}),
+        # The card has no background of its own; the host's bordered card
+        # frames it, and the card pads its content clear of that border.
         prefers_border=True,
     ),
     "meta": {

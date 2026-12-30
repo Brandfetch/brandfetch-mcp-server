@@ -44,6 +44,9 @@ def test_brand_card_ui_resource_registered():
     assert "domain" not in ui
     assert card.meta["openai/widgetDomain"] == "https://mcp.brandfetch.io"
     assert "clipboardWrite" in ui["permissions"]
+    # one setting for every host: the host draws the border, with no ChatGPT-only override
+    assert ui["prefersBorder"] is True
+    assert "openai/widgetPrefersBorder" not in card.meta
 
 
 def test_brand_card_uri_names_the_build_it_serves():
@@ -138,9 +141,7 @@ def test_brand_card_resource_serves_built_html():
     assert "<html" in html
     # single-file build: no external script/style references
     assert 'src="http' not in html
-    # full-profile card (PRD-5045): tabbed panels, the constant borderless
-    # CTA with claim state as a seal icon,
-    # in-widget search, and the developer footer strip.
+    # the card's panels, header controls, in-widget search and footer
     for marker in (
         "panel-colors",
         "panel-about",
@@ -148,10 +149,16 @@ def test_brand_card_resource_serves_built_html():
         "View on Brandfetch",
         "claim-badge",
         "search-input",
-        "search-clear",
-        "Powered by Brandfetch",
+        "search-close",
+        "social-link",
+        "carousel-btn",
+        "format-chip",
+        "Build with Brandfetch APIs",
     ):
         assert marker in html
+    # the colour-name list is CC BY 2.5: its attribution ships with the card
+    assert "https://chir.ag/projects/ntc" in html
+    assert "Creative Commons Attribution 2.5" in html
 
 
 def test_resolve_asset_src_picks_matching_type():

@@ -6,6 +6,12 @@ import {
   type McpUiHostContext,
 } from '@modelcontextprotocol/ext-apps'
 
+import { assetName, voiceErrorDetail } from './labels'
+import { isLightColor } from './contrast'
+import { colorName } from './ntc'
+import { parseSearchQuery, stepIndex } from './search'
+import { EMPTY_VOICE_TEXT, TABS, emptyTabText } from './tabs'
+
 /** Subset of the Brand API response the card renders. */
 interface BrandFormat {
   src: string
@@ -115,12 +121,10 @@ const skeletonEl = $('skeleton')
 const cardEl = $('card')
 const errorEl = $('error')
 const tabsEl = $('tabs')
-const panelsEl = $('panels')
 
 const app = new App({ name: 'brandfetch-brand-card', version: '0.4.0' })
 
 let brand: Brand | undefined
-let availableTabIds: string[] = []
 // One-shot deep link: get_brand's optional `view` argument opens the card on
 // the matching tab ("okta brand voice" → Brand voice). Consumed on first
 // render only, so in-widget brand switches keep the normal default.
@@ -133,10 +137,6 @@ const VIEW_TABS: Record<string, string> = {
   images: 'images',
   brand_voice: 'context',
 }
-// Panels whose asset grid can expand register a collapser here; leaving the
-// tab restores the capped grid so the expansion never leaks into other tabs'
-// height.
-const galleryCollapsers = new Map<string, () => void>()
 // Bumped whenever a brand selection starts or a render commits; an in-flight
 // selection discards itself if a newer one has superseded it, so a slow
 // get_brand response can never clobber a newer brand or write the wrong brand
@@ -208,21 +208,6 @@ function showManualCopy(text: string): void {
   input.onblur = hide
 }
 
-async function copyToClipboard(
-  text: string,
-  button: HTMLButtonElement,
-  doneLabel = 'Copied',
-): Promise<void> {
-  const label = button.textContent
-  try {
-    await navigator.clipboard.writeText(text)
-    button.textContent = doneLabel
-    setTimeout(() => (button.textContent = label), 1500)
-  } catch {
-    showManualCopy(text)
-  }
-}
-
 /** Copy with the design-spec feedback: the given label element briefly reads "Copied". */
 function copyWithLabelFeedback(text: string, labelEl: HTMLElement): void {
   const original = labelEl.textContent
@@ -249,37 +234,24 @@ function flashText(node: HTMLElement, text: string, ms = 2500): void {
 
 /* --------------------------------------------------------------- app height */
 
-// Tabs render at their natural height and the card shrinks back when leaving
-// a tall tab. The Logos layout sets the floor so
-// switching to a short tab doesn't collapse the card below the primary view.
-function applyMinHeight(): void {
-  panelsEl.style.minHeight = ''
-  if (!availableTabIds.includes('logos')) return
-  const panel = document.getElementById('panel-logos')
-  if (!panel) return
-  const wasHidden = panel.classList.contains('hidden')
-  if (wasHidden) {
-    panel.style.cssText = 'visibility:hidden;position:absolute;left:0;right:0;top:0'
-    panel.classList.remove('hidden')
-  }
-  const floor = panel.offsetHeight
-  if (wasHidden) {
-    panel.classList.add('hidden')
-    panel.style.cssText = ''
-  }
-  if (floor > 0) panelsEl.style.minHeight = `${floor}px`
-}
+// Every tab's content area has one minimum height (set in CSS), so the card
+// does not jump between short tabs. Nothing scrolls inside the card: longer
+// content makes it taller, and each reflow reports the new height to the host.
+// Carousels re-measure on every reflow, keyed by the panel they live in.
+const reflowChecks = new Map<string, () => void>()
 
 let reflowTimer: number | undefined
 function scheduleReflow(): void {
   clearTimeout(reflowTimer)
   reflowTimer = window.setTimeout(() => {
-    applyMinHeight()
+    for (const check of clampChecks.values()) check()
+    for (const check of reflowChecks.values()) check()
     reportSize()
   }, 60)
 }
 
-const NARROW_WIDTH = 560
+// Below this the two-column gallery no longer fits beside the card's padding.
+const NARROW_WIDTH = 576
 
 let lastWidth = 0
 new ResizeObserver((entries) => {
@@ -313,13 +285,6 @@ function collectAssets(logos: BrandLogo[]): BrandLogo[] {
  * they usually ship with a filled background of their own (PRD-5043). */
 function needsDarkTile(type: string, theme: string | null | undefined): boolean {
   return theme === 'light' && type !== 'icon'
-}
-
-/** "Logo", plus the theme when the brand has several variants of that type. */
-function assetLabel(asset: BrandLogo, all: BrandLogo[]): string {
-  const typeLabel = asset.type.charAt(0).toUpperCase() + asset.type.slice(1)
-  const siblings = all.filter((l) => l.type === asset.type)
-  return siblings.length > 1 && asset.theme ? `${typeLabel} · ${asset.theme}` : typeLabel
 }
 
 function showError(message: string): void {
@@ -426,22 +391,49 @@ async function downloadAsset(
   }
 }
 
+/* -------------------------------------------------------------------- icons */
+
+const icon = (paths: string, size = 16, strokeWidth = 2): string =>
+  `<svg aria-hidden="true" viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="${strokeWidth}" stroke-linecap="round" stroke-linejoin="round">${paths}</svg>`
+
+const DOWNLOAD_ICON = icon('<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>')
+const COPY_ICON = icon(
+  '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"/>',
+)
+// Google Fonts' own mark, in its colours, cropped to the symbol.
+const GOOGLE_FONTS_ICON =
+  '<svg aria-hidden="true" viewBox="0 2.996 28 20.837" width="16" height="12" fill="none">' +
+  '<path fill="#fbbc04" d="m14.217 3.647-.542-.651L0 23.833h9.442l4.244-6.467.53-1.15z"/>' +
+  '<path fill="#1a73e8" d="M22.14 2.996h-8.465v20.837h8.465z"/>' +
+  '<path fill="#ea4335" d="M4.558 10.81a3.907 3.907 0 1 0 0-7.814 3.907 3.907 0 0 0 0 7.814"/>' +
+  '<path fill="#0d652d" d="M22.79 17.973c0 3.236 2.586 5.86-.65 5.86a5.861 5.861 0 0 1 0-11.72c3.236 0 .65 2.623.65 5.86"/>' +
+  '<path fill="#174ea6" d="M17.582 7.554a4.56 4.56 0 0 1 4.558-4.558c2.517 0 .814 2.041.814 4.558s1.703 4.558-.814 4.558a4.56 4.56 0 0 1-4.558-4.558"/>' +
+  '<path fill="#1a73e8" d="M22.14 2.996a4.559 4.559 0 0 1 0 9.116"/>' +
+  '<path fill="#34a853" d="M22.14 12.112a5.861 5.861 0 0 1 0 11.721"/>' +
+  '</svg>'
+const CHEVRON_LEFT_SMALL_ICON = icon('<path d="m15 6-6 6 6 6"/>', 20, 2.25)
+const CHEVRON_RIGHT_SMALL_ICON = icon('<path d="m9 6 6 6-6 6"/>', 20, 2.25)
+const CHEVRON_RIGHT_ICON = icon('<path d="m9 6 6 6-6 6"/>')
+const CLAIMED_ICON =
+  '<svg role="img" aria-label="Claimed" viewBox="0 0 24 24" width="12" height="12"><circle cx="12" cy="12" r="11" fill="var(--accent)"/><path d="m7.5 12.5 3 3 6-6.5" fill="none" stroke="#ffffff" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></svg>'
+
+const capitalize = (text: string): string => text.charAt(0).toUpperCase() + text.slice(1)
+
 /* ---------------------------------------------------- gallery (logos/images) */
 
+/** How the artwork is sized inside its tile. */
+type AssetKind = 'logo' | 'symbol' | 'icon' | 'image'
+
 interface GalleryItem {
-  /** Raw asset type, used for grouping and default selection. */
+  /** Raw asset type, used for the default selection. */
   type: string
-  /** Asset type shown under the preview ("Logo", "Banner"). */
-  label: string
-  /** Longer description used for thumbnail tooltips, where variants differ. */
-  title: string
+  kind: AssetKind
+  /** "Spotify's dark logo": the heading beside the preview and the thumbnail's name. */
+  name: string
   formats: BrandFormat[]
   onDark?: boolean
   filenameBase: string
 }
-
-const DOWNLOAD_ICON =
-  '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M6 10l6 6 6-6M4 20h16"/></svg>'
 
 function defaultFormat(item: GalleryItem, preferSvg: boolean): BrandFormat {
   const formats = item.formats
@@ -452,14 +444,23 @@ function defaultFormat(item: GalleryItem, preferSvg: boolean): BrandFormat {
   )
 }
 
-const TILE_LIGHT = '#f2f2f0'
-const TILE_DARK = '#1f1f1e'
-
-/** Keeps a tab's badge honest when the gallery drops unrenderable assets. */
-function setTabCount(id: string, count: number): void {
-  const badge = tabsEl.querySelector<HTMLElement>(`.tab[data-tab="${id}"] .tab-count`)
-  if (badge) badge.textContent = String(count)
+const FORMAT_ORDER = ['svg', 'png', 'webp', 'jpeg', 'jpg']
+const FORMAT_LABELS: Record<string, string> = {
+  svg: 'SVG',
+  png: 'PNG',
+  webp: 'WebP',
+  jpeg: 'JPEG',
+  jpg: 'JPEG',
 }
+
+function formatLabel(format: string | undefined): string {
+  if (!format) return 'asset'
+  return FORMAT_LABELS[format] ?? format.toUpperCase()
+}
+
+// The tile colours the asset backdrops use in a light host theme.
+const TILE_LIGHT = '#f2f2f0'
+const TILE_DARK = '#30302e'
 
 /** Whether an asset actually shows something once composited onto the tile it
  * will sit on. Some brand assets load fine but are drawn in ink that matches
@@ -492,7 +493,7 @@ function isRenderable(src: string, onDark: boolean): Promise<boolean> {
         const h = (probe.height || size) * scale
         ctx.drawImage(probe, (size - w) / 2, (size - h) / 2, w, h)
         const { data } = ctx.getImageData(0, 0, size, size)
-        const tile = onDark ? [31, 31, 30] : [242, 242, 240]
+        const tile = onDark ? [48, 48, 46] : [242, 242, 240]
         let visible = 0
         for (let i = 0; i < data.length; i += 4) {
           const delta =
@@ -515,7 +516,7 @@ function isRenderable(src: string, onDark: boolean): Promise<boolean> {
  * after first paint so the card is never held back by the probes. */
 async function pruneUnrenderable(
   items: GalleryItem[],
-  opts: { preferSvg: boolean; imageFit: boolean },
+  opts: { preferSvg: boolean },
   render: (kept: GalleryItem[]) => void,
 ): Promise<void> {
   const verdicts = await Promise.all(
@@ -530,124 +531,126 @@ async function pruneUnrenderable(
   }
 }
 
-/** Shared preview + thumbnail-grid + format control + actions block, used by
- * the Logos and Images tabs (PRD-5043 spec §2 and §6). */
+/** A one-row strip of asset thumbnails that scrolls sideways. Round arrow
+ * buttons page through it, each shown only while there is more on its side,
+ * and the row fades at whichever edge has more. */
+function thumbCarousel(key: string): { root: HTMLElement; strip: HTMLElement } {
+  const root = el('div', 'g-carousel')
+  const strip = el('div', 'g-thumbs')
+  strip.setAttribute('role', 'group')
+  strip.setAttribute('aria-label', 'Asset')
+  const arrow = (className: string, label: string, svg: string, direction: number) => {
+    const button = el('button', `carousel-btn ${className} hidden`)
+    button.type = 'button'
+    button.setAttribute('aria-label', label)
+    button.innerHTML = svg
+    button.onclick = () =>
+      strip.scrollBy({ left: direction * Math.max(64, strip.clientWidth - 64), behavior: 'smooth' })
+    return button
+  }
+  const prev = arrow('prev', 'Previous assets', CHEVRON_LEFT_SMALL_ICON, -1)
+  const next = arrow('next', 'More assets', CHEVRON_RIGHT_SMALL_ICON, 1)
+  const sync = (): void => {
+    if (strip.offsetParent === null) return
+    const left = strip.scrollLeft > 4
+    const right = strip.scrollWidth - strip.clientWidth - strip.scrollLeft > 4
+    prev.classList.toggle('hidden', !left)
+    next.classList.toggle('hidden', !right)
+    strip.classList.toggle('fade-left', left)
+    strip.classList.toggle('fade-right', right)
+  }
+  strip.addEventListener('scroll', sync, { passive: true })
+  reflowChecks.set(key, sync)
+  root.append(strip, prev, next)
+  return { root, strip }
+}
+
+/** Preview, asset picker, details and actions, shared by the Logos and Images
+ * tabs: the preview on the left and the details and stacked actions on the
+ * right, with the thumbnail carousel in a full-width row under both (under the
+ * preview when narrow). A lone asset drops the carousel. */
 function renderGallery(
   panel: HTMLElement,
   items: GalleryItem[],
-  opts: { preferSvg: boolean; imageFit: boolean },
+  opts: { preferSvg: boolean },
 ): void {
   panel.replaceChildren()
+  reflowChecks.delete(panel.id)
   if (!items.length) return
   // Open on the full lockup, falling back to the mark then the app icon.
-  // Never `other` unless the brand has nothing else (PRD-5043).
+  // Never `other` unless the brand has nothing else.
   const preferredType = ['logo', 'symbol', 'icon'].find((t) => items.some((i) => i.type === t))
   let item = (preferredType && items.find((i) => i.type === preferredType)) || items[0]
   let format = defaultFormat(item, opts.preferSvg)
+  const single = items.length === 1
 
-  const layout = el('div', 'g-layout')
   const preview = el('div', 'preview')
-  if (opts.imageFit) preview.classList.add('image')
-  // A single image is full width at a fixed 180px; everywhere else 180px is a
-  // floor and the preview stretches to the thumbnail grid's height.
-  if (opts.imageFit && items.length === 1) preview.classList.add('fixed')
+  preview.classList.toggle('single', single)
   const img = el('img')
-  img.alt = 'Brand asset preview'
   img.onload = scheduleReflow
-  const canvas = el('div', 'preview-canvas')
-  canvas.appendChild(img)
-  const label = el('span', 'preview-label')
-  const meta = el('span', 'preview-meta')
-  const caption = el('div', 'preview-caption')
-  caption.append(label, meta)
-  preview.append(canvas, caption)
-  layout.appendChild(preview)
+  preview.appendChild(img)
 
-  // At most 12 tiles: 11 thumbnails, with a "+N more" tile in the 12th slot
-  // when the brand has more.
-  // 11 thumbnails with "+N more" in the 12th cell; expanding continues the
-  // same grid downward, one-way — the more-tile is replaced by the assets it
-  // stood in for. Wider fixed grids read too small and too dense here, so
-  // the columns auto-fill instead.
-  const THUMB_CAP = 11
-  const thumbs = el('div', 'g-thumbs')
-  if (items.length > 1) {
-    const addThumb = (entry: GalleryItem, index: number): void => {
+  const name = el('h3', 'asset-name')
+  const formatSlot = el('div')
+  let formatChips: HTMLButtonElement[] = []
+
+  const downloadBtn = el('button', 'btn primary')
+  downloadBtn.type = 'button'
+  downloadBtn.innerHTML = DOWNLOAD_ICON
+  const downloadLabel = el('span')
+  downloadBtn.appendChild(downloadLabel)
+  const copyBtn = el('button', 'btn')
+  copyBtn.type = 'button'
+  copyBtn.innerHTML = COPY_ICON
+  const copyLabel = el('span', undefined, 'Copy URL')
+  copyBtn.appendChild(copyLabel)
+
+  // Only the rows the API has data for are shown.
+  const detailRow = (label: string) => {
+    const row = el('div', 'detail-row')
+    const term = el('dt', undefined, label)
+    const value = el('dd')
+    row.append(term, value)
+    return { row, term, value }
+  }
+  const sizeRow = detailRow('Size')
+  const dimensionsRow = detailRow('Dimensions')
+  const formatRow = detailRow('Format')
+  formatRow.value.appendChild(formatSlot)
+
+  const main = el('div', 'g-main')
+  main.appendChild(preview)
+  const thumbs: HTMLButtonElement[] = []
+  if (!single) {
+    const carousel = thumbCarousel(panel.id)
+    for (const entry of items) {
       const thumb = el('button', 'thumb')
+      thumb.type = 'button'
+      thumb.dataset.kind = entry.kind
       if (entry.onDark) thumb.classList.add('on-dark')
-      // Icons always run edge to edge; square assets whose format reports
-      // background: null carry a baked-in background and get the same
-      // treatment.
-      const fmt = defaultFormat(entry, opts.preferSvg)
-      const baked =
-        fmt.background === null && typeof fmt.width === 'number' && fmt.width === fmt.height
-      if (entry.type === 'icon' || baked) thumb.classList.add('fill')
-      thumb.dataset.index = String(index)
-      thumb.title = entry.title
-      thumb.setAttribute('aria-label', entry.title)
+      thumb.title = entry.name
+      thumb.setAttribute('aria-label', entry.name)
       const thumbImg = el('img')
       thumbImg.alt = ''
-      thumbImg.src = fmt.src
-      thumbImg.onload = scheduleReflow
+      thumbImg.src = defaultFormat(entry, opts.preferSvg).src
       thumb.appendChild(thumbImg)
       thumb.onclick = () => selectItem(entry)
-      thumbs.appendChild(thumb)
+      thumbs.push(thumb)
+      carousel.strip.appendChild(thumb)
     }
-    const syncPressed = (): void => {
-      for (const thumb of thumbs.querySelectorAll<HTMLButtonElement>('.thumb')) {
-        if (thumb.dataset.index === undefined) continue
-        thumb.setAttribute(
-          'aria-pressed',
-          String(thumb.dataset.index === String(items.indexOf(item))),
-        )
-      }
-    }
-    // Exactly 12 assets fit as-is; only use the 12th cell for the more-tile
-    // when something would actually be hidden.
-    if (items.length <= THUMB_CAP + 1) {
-      items.forEach((entry, index) => addThumb(entry, index))
-      galleryCollapsers.delete(panel.id)
-    } else {
-      const hidden = items.length - THUMB_CAP
-      const renderCollapsed = (): void => {
-        thumbs.replaceChildren()
-        items.slice(0, THUMB_CAP).forEach((entry, index) => addThumb(entry, index))
-        const more = el('button', 'thumb view-more', `+${hidden} more`)
-        more.title = 'View more'
-        more.setAttribute('aria-label', `View ${hidden} more assets`)
-        more.onclick = () => {
-          more.remove()
-          items.slice(THUMB_CAP).forEach((entry, i) => addThumb(entry, THUMB_CAP + i))
-          syncPressed()
-          scheduleReflow()
-        }
-        thumbs.appendChild(more)
-        syncPressed()
-      }
-      renderCollapsed()
-      // Leaving the tab collapses the grid back to the capped state —
-      // expansion is per-visit, not sticky, so one expansion never inflates
-      // the height floor for the other tabs.
-      galleryCollapsers.set(panel.id, renderCollapsed)
-    }
-    layout.appendChild(thumbs)
+    main.appendChild(carousel.root)
   }
-  panel.appendChild(layout)
-
-  const footer = el('div', 'asset-footer')
-  footer.appendChild(el('span', 'avail-label', 'Available in'))
-  const seg = el('div', 'seg')
-  footer.appendChild(seg)
+  const list = el('dl', 'details')
+  list.append(sizeRow.row, dimensionsRow.row, formatRow.row)
+  const details = el('div', 'g-details')
+  details.append(name, list)
   const actions = el('div', 'g-actions')
-  const downloadBtn = el('button', 'btn primary')
-  const downloadLabel = el('span', undefined, 'Download asset')
-  const downloadIcon = el('span', 'btn-icon')
-  downloadIcon.innerHTML = DOWNLOAD_ICON
-  downloadBtn.append(downloadLabel, downloadIcon)
-  const copyBtn = el('button', 'btn contrast', 'Copy URL')
   actions.append(downloadBtn, copyBtn)
-  footer.appendChild(actions)
-  panel.appendChild(footer)
+  const side = el('div', 'g-side')
+  side.append(details, actions)
+  const layout = el('div', 'g-layout')
+  layout.append(main, side)
+  panel.appendChild(layout)
 
   const hint = el(
     'div',
@@ -668,75 +671,104 @@ function renderGallery(
       scheduleReflow()
     }
   }
-  copyBtn.onclick = () => void copyToClipboard(format.src, copyBtn)
+  copyBtn.onclick = () => copyWithLabelFeedback(format.src, copyLabel)
 
   function selectFormat(next: BrandFormat): void {
     format = next
     img.src = next.src
-    // Metadata of the selected format; only the parts the API provides.
-    const parts = [next.format?.toUpperCase()]
-    if (typeof next.size === 'number' && next.size > 0) parts.push(formatBytes(next.size))
-    if (typeof next.width === 'number' && typeof next.height === 'number') {
-      parts.push(`${next.width}x${next.height}`)
-    }
-    meta.textContent = parts.filter(Boolean).join(' • ')
-    downloadLabel.textContent = `Download ${next.format ? next.format.toUpperCase() : 'asset'}`
-    for (const btn of seg.querySelectorAll<HTMLButtonElement>('button')) {
-      btn.setAttribute('aria-pressed', String(btn.dataset.format === next.format))
+    const size = typeof next.size === 'number' && next.size > 0 ? formatBytes(next.size) : undefined
+    const dimensions =
+      typeof next.width === 'number' && typeof next.height === 'number'
+        ? `${next.width} × ${next.height} px`
+        : undefined
+    sizeRow.row.classList.toggle('hidden', !size)
+    sizeRow.value.textContent = size ?? ''
+    dimensionsRow.row.classList.toggle('hidden', !dimensions)
+    dimensionsRow.value.textContent = dimensions ?? ''
+    downloadLabel.textContent = `Download ${formatLabel(next.format)}`
+    for (const chip of formatChips) {
+      const checked = chip.dataset.format === next.format
+      chip.setAttribute('aria-checked', String(checked))
+      chip.tabIndex = checked ? 0 : -1
     }
   }
 
   function selectItem(next: GalleryItem): void {
     item = next
     preview.classList.toggle('on-dark', Boolean(next.onDark))
-    label.textContent = next.label
-    // Only the formats this asset actually has, in canonical order — the API
-    // returns them inconsistently ordered.
-    const FORMAT_ORDER = ['svg', 'png', 'webp', 'jpeg', 'jpg']
-    const orderedFormats = [...next.formats].sort((a, b) => {
-      const rank = (f: BrandFormat) => {
-        const i = FORMAT_ORDER.indexOf(f.format)
-        return i === -1 ? FORMAT_ORDER.length : i
+    preview.dataset.kind = next.kind
+    img.alt = next.name
+    name.textContent = next.name
+    const initial = defaultFormat(next, opts.preferSvg)
+    // One entry per format this asset actually has, in canonical order — the
+    // API returns them inconsistently ordered.
+    const rank = (f: BrandFormat) => {
+      const i = FORMAT_ORDER.indexOf(f.format)
+      return i === -1 ? FORMAT_ORDER.length : i
+    }
+    const ordered = [...next.formats]
+      .sort((a, b) => rank(a) - rank(b))
+      .filter((f, index, all) => all.findIndex((other) => other.format === f.format) === index)
+    formatSlot.replaceChildren()
+    formatChips = []
+    formatRow.term.textContent = ordered.length > 1 ? 'Formats' : 'Format'
+    if (ordered.length > 1) {
+      const group = el('div', 'format-chips')
+      group.setAttribute('role', 'radiogroup')
+      group.setAttribute('aria-label', 'File format')
+      formatChips = ordered.map((f) => {
+        const chip = el('button', 'format-chip', formatLabel(f.format))
+        chip.type = 'button'
+        chip.dataset.format = f.format
+        chip.setAttribute('role', 'radio')
+        chip.onclick = () => selectFormat(f)
+        return chip
+      })
+      // Arrow keys move the selection, as in any radio group.
+      group.onkeydown = (event) => {
+        const step = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0
+        if (!step) return
+        event.preventDefault()
+        const current = ordered.findIndex((f) => f.format === format.format)
+        const target = (current + step + ordered.length) % ordered.length
+        selectFormat(ordered[target])
+        formatChips[target].focus()
       }
-      return rank(a) - rank(b)
-    })
-    seg.replaceChildren()
-    for (const f of orderedFormats) {
-      const btn = el('button', undefined, f.format)
-      btn.dataset.format = f.format
-      btn.onclick = () => selectFormat(f)
-      seg.appendChild(btn)
+      group.append(...formatChips)
+      formatSlot.appendChild(group)
+    } else {
+      formatSlot.appendChild(el('span', undefined, formatLabel(ordered[0]?.format)))
     }
-    selectFormat(defaultFormat(next, opts.preferSvg))
-    // The view-more tile has no index and is skipped.
-    for (const thumb of thumbs.querySelectorAll<HTMLButtonElement>('.thumb')) {
-      if (thumb.dataset.index === undefined) continue
-      thumb.setAttribute(
-        'aria-pressed',
-        String(thumb.dataset.index === String(items.indexOf(next))),
-      )
-    }
+    selectFormat(initial)
+    thumbs.forEach((thumb, index) =>
+      thumb.setAttribute('aria-pressed', String(items[index] === next)),
+    )
   }
 
   selectItem(item)
 }
 
 function renderLogos(assets: BrandLogo[]): void {
-  const items: GalleryItem[] = assets.map((asset) => ({
-    type: asset.type,
-    label: asset.type.charAt(0).toUpperCase() + asset.type.slice(1),
-    title: assetLabel(asset, assets),
-    formats: asset.formats.filter((f) => f.src),
-    onDark: needsDarkTile(asset.type, asset.theme),
-    filenameBase: `${brand?.domain ?? 'brand'}-${asset.type}${
-      asset.theme ? `-${asset.theme}` : ''
-    }`,
-  }))
-  const opts = { preferSvg: true, imageFit: false }
-  const render = (list: GalleryItem[]) => {
-    renderGallery($('panel-logos'), list, opts)
-    setTabCount('logos', list.length)
-  }
+  const items: GalleryItem[] = assets.map((asset) => {
+    const formats = asset.formats.filter((f) => f.src)
+    // Square artwork whose format reports `background: null` carries a baked
+    // background of its own, like an icon.
+    const lead = formats.find((f) => f.format === 'svg') ?? formats[0]
+    const baked =
+      lead.background === null && typeof lead.width === 'number' && lead.width === lead.height
+    return {
+      type: asset.type,
+      kind: asset.type === 'icon' || baked ? 'icon' : asset.type === 'logo' ? 'logo' : 'symbol',
+      name: assetName(brand?.name || brand?.domain, asset.type, asset.theme, 'asset'),
+      formats,
+      onDark: needsDarkTile(asset.type, asset.theme),
+      filenameBase: `${brand?.domain ?? 'brand'}-${asset.type}${
+        asset.theme ? `-${asset.theme}` : ''
+      }`,
+    }
+  })
+  const opts = { preferSvg: true }
+  const render = (list: GalleryItem[]) => renderGallery($('panel-logos'), list, opts)
   render(items)
   void pruneUnrenderable(items, opts, render)
 }
@@ -745,18 +777,14 @@ function renderImages(images: BrandImage[]): void {
   const items: GalleryItem[] = images
     .map((image, index) => ({
       type: image.type,
-      label: image.type,
-      title: image.type,
-      onDark: needsDarkTile(image.type, image.theme),
+      kind: 'image' as const,
+      name: assetName(brand?.name || brand?.domain, image.type, undefined, 'image'),
       formats: (image.formats ?? []).filter((f) => f.src),
       filenameBase: `${brand?.domain ?? 'brand'}-${image.type}-${index + 1}`,
     }))
     .filter((entry) => entry.formats.length > 0)
-  const opts = { preferSvg: false, imageFit: true }
-  const render = (list: GalleryItem[]) => {
-    renderGallery($('panel-images'), list, opts)
-    setTabCount('images', list.length)
-  }
+  const opts = { preferSvg: false }
+  const render = (list: GalleryItem[]) => renderGallery($('panel-images'), list, opts)
   render(items)
   void pruneUnrenderable(items, opts, render)
 }
@@ -767,6 +795,35 @@ function renderImages(images: BrandImage[]): void {
 // isn't in this list keeps its relative position at the end.
 const COLOR_TYPE_ORDER = ['accent', 'brand', 'light', 'dark']
 
+// Three rows of two when narrow, two rows of four when wide; CSS hides the
+// rest of a collapsed grid and picks the limit for the current width, since
+// the card can change width after it renders.
+const GRID_LIMIT_NARROW = 6
+const GRID_LIMIT_WIDE = 8
+
+/** Collapses a Colors or Fonts grid to its first two rows, with a "Show all
+ * 12 colors" toggle under it when there is more. Each render starts
+ * collapsed. */
+function collapseGrid(grid: HTMLElement, noun: string): void {
+  grid.parentElement?.querySelector('.grid-toggle')?.remove()
+  const count = grid.childElementCount
+  grid.classList.toggle('collapsed', count > GRID_LIMIT_NARROW)
+  grid.classList.toggle('fits-wide', count <= GRID_LIMIT_WIDE)
+  if (count <= GRID_LIMIT_NARROW) return
+  const label = `Show all ${count} ${noun}`
+  const toggle = el('button', 'text-toggle grid-toggle', label)
+  toggle.type = 'button'
+  toggle.setAttribute('aria-expanded', 'false')
+  toggle.onclick = () => {
+    const open = toggle.getAttribute('aria-expanded') !== 'true'
+    toggle.setAttribute('aria-expanded', String(open))
+    toggle.textContent = open ? 'Show less' : label
+    grid.classList.toggle('collapsed', !open)
+    scheduleReflow()
+  }
+  grid.after(toggle)
+}
+
 function renderColors(colors: BrandColor[]): void {
   const grid = $('color-grid')
   grid.replaceChildren()
@@ -776,24 +833,39 @@ function renderColors(colors: BrandColor[]): void {
   }
   // Every color the API returns, repeated "brand" roles included.
   for (const color of [...colors].sort((a, b) => rank(a) - rank(b))) {
-    const card = el('button', 'color-card')
-    card.title = 'Copy HEX'
-    const swatch = el('span', 'color-swatch')
+    const hex = color.hex.toUpperCase()
+    const card = el('button', 'swatch-btn')
+    card.type = 'button'
+    card.setAttribute('aria-label', `Copy ${color.type} color ${hex}`)
+    const swatch = el('span', 'swatch')
     swatch.style.background = color.hex
-    const role = el('span', 'color-role', color.type)
-    const hex = el('span', 'color-hex', color.hex.toUpperCase())
-    card.append(swatch, role, hex)
-    card.onclick = () => copyWithLabelFeedback(color.hex.toUpperCase(), role)
+    const chip = el('span', 'copy-chip on-color')
+    chip.innerHTML = COPY_ICON
+    swatch.appendChild(chip)
+    // The hex sits inside the swatch in an ink that reads on it and the
+    // colour's name goes below; a value that is not a hex has no name, so it
+    // stays below on its own.
+    const name = colorName(color.hex)
+    if (name) {
+      const ink = isLightColor(color.hex) ? 'on-light' : 'on-dark'
+      swatch.appendChild(el('span', `swatch-tag mono ${ink}`, hex))
+    }
+    const value = name ? el('span', 'swatch-label', name) : el('span', 'swatch-label mono', hex)
+    const row = el('span', 'swatch-row')
+    row.append(value, el('span', 'swatch-value', capitalize(color.type)))
+    card.append(swatch, row)
+    card.onclick = () => copyWithLabelFeedback(hex, value)
     grid.appendChild(card)
   }
+  collapseGrid(grid, 'colors')
 }
 
 /* ---------------------------------------------------------------- fonts tab */
 
 const FONT_ORIGIN_LABELS: Record<string, string> = {
-  google: 'Google Font',
-  custom: 'Custom font',
-  system: 'System font',
+  google: 'Google Fonts',
+  custom: 'Custom',
+  system: 'System',
 }
 
 const FONT_TYPE_ORDER = ['title', 'body']
@@ -813,45 +885,43 @@ function renderFonts(fonts: BrandFont[]): void {
   for (const font of ordered) {
     if (!font.name) continue
     const name = font.name
-    const row = el('button', 'font-row')
-    row.title = 'Copy font name'
-    row.appendChild(el('span', 'font-sample', 'Aa'))
-    const meta = el('div', 'font-meta')
-    meta.appendChild(el('div', 'font-name', name))
-    const details = [
-      font.type === 'title' ? 'Title' : font.type === 'body' ? 'Body' : font.type,
-      font.origin ? (FONT_ORIGIN_LABELS[font.origin] ?? font.origin) : undefined,
-    ].filter(Boolean)
-    const detail = el('div', 'font-detail', details.join(' • '))
-    meta.appendChild(detail)
-    row.appendChild(meta)
-    row.onclick = () => copyWithLabelFeedback(name, detail)
-    // Google-hosted fonts link out to their specimen page; the row click
-    // still copies the name.
+    const card = el('div', 'tile-card')
+    const copy = el('button', 'swatch-btn')
+    copy.type = 'button'
+    copy.setAttribute('aria-label', `Copy font name ${name}`)
+    const tile = el('span', 'swatch font')
+    // Google and system fonts may be installed on the viewer's device, so the
+    // sample asks for them by name; a custom font can't be drawn, so its
+    // sample is a faint placeholder.
+    const drawable = font.origin === 'google' || font.origin === 'system'
+    const sample = el('span', drawable ? 'font-sample' : 'font-sample placeholder', 'Aa')
+    sample.style.fontWeight = font.type === 'title' ? '700' : '400'
+    if (drawable) sample.style.fontFamily = `"${name}", sans-serif`
+    const chip = el('span', 'copy-chip')
+    chip.innerHTML = COPY_ICON
+    tile.append(sample, chip)
+    const origin = font.origin ? (FONT_ORIGIN_LABELS[font.origin] ?? font.origin) : undefined
+    if (origin) tile.appendChild(el('span', 'swatch-tag', origin))
+    const label = el('span', 'swatch-label', name)
+    const row = el('span', 'swatch-row')
+    row.append(label, el('span', 'swatch-value', capitalize(font.type)))
+    copy.append(tile, row)
+    copy.onclick = () => copyWithLabelFeedback(name, label)
+    card.appendChild(copy)
     if (font.origin === 'google') {
-      // span, not button: the row itself is already a button and buttons
-      // cannot nest.
-      const link = el('span', 'font-link')
-      link.appendChild(el('span', undefined, 'Open Google Font'))
-      const linkIcon = el('span', 'btn-icon')
-      linkIcon.innerHTML =
-        '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5" /></svg>'
-      link.appendChild(linkIcon)
-      link.title = `Open ${name} on Google Fonts`
-      link.setAttribute('role', 'link')
-      link.tabIndex = 0
-      const open = (event: Event) => {
-        event.stopPropagation()
-        openExternal(`https://fonts.google.com/specimen/${name.trim().replace(/\s+/g, '+')}`)
-      }
-      link.onclick = open
-      link.onkeydown = (event) => {
-        if (event.key === 'Enter' || event.key === ' ') open(event)
-      }
-      row.appendChild(link)
+      // Google-hosted fonts link out to their specimen page. The link sits
+      // over the tile but outside the copy button, which can't contain it.
+      const link = el('a', 'font-link')
+      link.href = `https://fonts.google.com/specimen/${name.trim().replace(/\s+/g, '+')}`
+      link.dataset.external = ''
+      link.title = 'Open on Google Fonts'
+      link.setAttribute('aria-label', `Open ${name} on Google Fonts`)
+      link.innerHTML = GOOGLE_FONTS_ICON
+      card.appendChild(link)
     }
-    list.appendChild(row)
+    list.appendChild(card)
   }
+  collapseGrid(list, 'fonts')
 }
 
 /* -------------------------------------------------------------- company tab */
@@ -891,120 +961,177 @@ function specificIndustries(industries: BrandIndustry[] | undefined): string[] {
   return picked.slice(0, 2).map((i) => i.name as string)
 }
 
-/** `city, state, countryCode`, all in full — the API has no state
- * abbreviations and we deliberately don't keep a table of them. */
+/** "Stockholm, Sweden": the city and country, with the state or the country
+ * code standing in for whichever is missing. */
 function hqLabel(company: BrandCompany | undefined): string | undefined {
   const location = company?.location ?? {}
-  return (
-    [location.city, location.state, location.countryCode].filter(Boolean).join(', ') || undefined
-  )
-}
-
-// Solid monochrome glyphs (Simple Icons style) keyed by the `links[].name`
-// slug; unknown slugs fall back to a generic link icon rather than being
-// dropped. `twitter` renders the X mark; the API key stays `twitter`.
-const SOCIAL_ICON_PATHS: Record<string, string> = {
-  facebook:
-    '<path d="M24 12.073c0-6.627-5.373-12-12-12s-12 5.373-12 12c0 5.99 4.388 10.954 10.125 11.854v-8.385H7.078v-3.47h3.047V9.43c0-3.007 1.792-4.669 4.533-4.669 1.312 0 2.686.235 2.686.235v2.953H15.83c-1.491 0-1.956.925-1.956 1.874v2.25h3.328l-.532 3.47h-2.796v8.385C19.612 23.027 24 18.062 24 12.073z"/>',
-  twitter:
-    '<path d="M18.901 1.153h3.68l-8.04 9.19L24 22.846h-7.406l-5.8-7.584-6.638 7.584H.474l8.6-9.83L0 1.154h7.594l5.243 6.932ZM17.61 20.644h2.039L6.486 3.24H4.298Z"/>',
-  x: '<path d="M18.901 1.153h3.68l-8.04 9.19L24 22.846h-7.406l-5.8-7.584-6.638 7.584H.474l8.6-9.83L0 1.154h7.594l5.243 6.932ZM17.61 20.644h2.039L6.486 3.24H4.298Z"/>',
-  instagram:
-    '<path d="M12 2.163c3.204 0 3.584.012 4.85.07 3.252.148 4.771 1.691 4.919 4.919.058 1.265.069 1.645.069 4.849 0 3.205-.012 3.584-.069 4.849-.149 3.225-1.664 4.771-4.919 4.919-1.266.058-1.644.07-4.85.07-3.204 0-3.584-.012-4.849-.07-3.26-.149-4.771-1.699-4.919-4.92-.058-1.265-.07-1.644-.07-4.849 0-3.204.013-3.583.07-4.849.149-3.227 1.664-4.771 4.919-4.919 1.266-.057 1.645-.069 4.849-.069zM12 0C8.741 0 8.333.014 7.053.072 2.695.272.273 2.69.073 7.052.014 8.333 0 8.741 0 12c0 3.259.014 3.668.072 4.948.2 4.358 2.618 6.78 6.98 6.98C8.333 23.986 8.741 24 12 24c3.259 0 3.668-.014 4.948-.072 4.354-.2 6.782-2.618 6.979-6.98.059-1.28.073-1.689.073-4.948 0-3.259-.014-3.667-.072-4.947-.196-4.354-2.617-6.78-6.979-6.98C15.668.014 15.259 0 12 0zm0 5.838a6.162 6.162 0 1 0 0 12.324 6.162 6.162 0 0 0 0-12.324zM12 16a4 4 0 1 1 0-8 4 4 0 0 1 0 8zm6.406-11.845a1.44 1.44 0 1 0 0 2.881 1.44 1.44 0 0 0 0-2.881z"/>',
-  youtube:
-    '<path d="M23.498 6.186a3.016 3.016 0 0 0-2.122-2.136C19.505 3.545 12 3.545 12 3.545s-7.505 0-9.377.505A3.017 3.017 0 0 0 .502 6.186C0 8.07 0 12 0 12s0 3.93.502 5.814a3.016 3.016 0 0 0 2.122 2.136c1.871.505 9.376.505 9.376.505s7.505 0 9.377-.505a3.015 3.015 0 0 0 2.122-2.136C24 15.93 24 12 24 12s0-3.93-.502-5.814zM9.545 15.568V8.432L15.818 12l-6.273 3.568z"/>',
-  linkedin:
-    '<path d="M20.447 20.452h-3.554v-5.569c0-1.328-.027-3.037-1.852-3.037-1.853 0-2.136 1.445-2.136 2.939v5.667H9.351V9h3.414v1.561h.046c.477-.9 1.637-1.85 3.37-1.85 3.601 0 4.267 2.37 4.267 5.455v6.286zM5.337 7.433c-1.144 0-2.063-.926-2.063-2.065 0-1.138.92-2.063 2.063-2.063 1.14 0 2.064.925 2.064 2.063 0 1.139-.925 2.065-2.064 2.065zm1.782 13.019H3.555V9h3.564v11.452zM22.225 0H1.771C.792 0 0 .774 0 1.729v20.542C0 23.227.792 24 1.771 24h20.451C23.2 24 24 23.227 24 22.271V1.729C24 .774 23.2 0 22.222 0h.003z"/>',
-  github:
-    '<path d="M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12"/>',
-}
-const GENERIC_LINK_PATH =
-  '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>'
-
-function socialLink(link: BrandLink): HTMLButtonElement {
-  const slug = (link.name || '').toLowerCase()
-  const label = slug ? slug.charAt(0).toUpperCase() + slug.slice(1) : 'Website'
-  const btn = el('button', 'social-link')
-  btn.title = label
-  btn.setAttribute('aria-label', label)
-  const glyph = SOCIAL_ICON_PATHS[slug]
-  btn.innerHTML = glyph
-    ? `<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true">${glyph}</svg>`
-    : `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${GENERIC_LINK_PATH}</svg>`
-  btn.onclick = () => openExternal(link.url)
-  return btn
-}
-
-/** One row of the About context list. Accepts several values (stacked). */
-function addAboutFact(list: HTMLElement, label: string, value?: string | string[]): void {
-  const values = (Array.isArray(value) ? value : [value]).filter(Boolean) as string[]
-  if (!values.length) return
-  const fact = el('div', 'fact')
-  fact.appendChild(el('div', 'fact-label', label))
-  for (const v of values) fact.appendChild(el('div', 'fact-value', v))
-  list.appendChild(fact)
+  const place = location.city || location.state
+  const country = location.country || location.countryCode
+  return [place, country].filter(Boolean).join(', ') || undefined
 }
 
 function employeeBand(employees: number): string {
   return EMPLOYEE_BUCKETS[employees] ?? String(employees)
 }
 
-// About: identity text left, company context right (PRD-5045 5.1). Rows with
-// no data are omitted entirely — no empty containers, no dashes.
+// Clamped text re-measures on every reflow, keyed by the panel it lives in:
+// whether three lines cut anything off depends on the width, and a hidden
+// panel cannot be measured at all.
+const clampChecks = new Map<string, () => void>()
+
+/** A paragraph clamped to three lines behind a Read more toggle, which also
+ * reveals any further paragraphs. The toggle hides while there is nothing
+ * more to show. */
+function expandableText(key: string, lead: string, more: string[] = []): HTMLElement {
+  const wrap = el('div', 'expandable')
+  const first = el('p', 'lead clamped', lead)
+  const rest = el('div', 'expandable-more hidden')
+  for (const paragraph of more) rest.appendChild(el('p', undefined, paragraph))
+  const toggle = el('button', 'text-toggle', 'Read more…')
+  toggle.type = 'button'
+  toggle.setAttribute('aria-expanded', 'false')
+  toggle.onclick = () => {
+    const open = toggle.getAttribute('aria-expanded') !== 'true'
+    toggle.setAttribute('aria-expanded', String(open))
+    toggle.textContent = open ? 'Show less' : 'Read more…'
+    first.classList.toggle('clamped', !open)
+    rest.classList.toggle('hidden', !open || !more.length)
+    scheduleReflow()
+  }
+  wrap.append(first, rest, toggle)
+  clampChecks.set(key, () => {
+    if (first.offsetParent === null || toggle.getAttribute('aria-expanded') === 'true') return
+    const cut = first.scrollHeight > first.clientHeight + 2
+    toggle.classList.toggle('hidden', !cut && !more.length)
+  })
+  return wrap
+}
+
+function addFact(list: HTMLElement, label: string, value?: string): void {
+  if (!value) return
+  const row = el('div', 'detail-row fact-row')
+  row.append(el('dt', undefined, label), el('dd', undefined, value))
+  list.appendChild(row)
+}
+
+// Solid monochrome marks from Simple Icons, keyed by the `links[].name` slug
+// and listed in display order. `twitter` is the API's key for X.
+const SOCIALS: Record<string, { label: string; path: string }> = {
+  linkedin: {
+    label: 'LinkedIn',
+    path: 'M20.447 20.452h-3.554v-5.569c0-1.328-.027-3.037-1.852-3.037-1.853 0-2.136 1.445-2.136 2.939v5.667H9.351V9h3.414v1.561h.046c.477-.9 1.637-1.85 3.37-1.85 3.601 0 4.267 2.37 4.267 5.455v6.286zM5.337 7.433c-1.144 0-2.063-.926-2.063-2.065 0-1.138.92-2.063 2.063-2.063 1.14 0 2.064.925 2.064 2.063 0 1.139-.925 2.065-2.064 2.065zm1.782 13.019H3.555V9h3.564v11.452zM22.225 0H1.771C.792 0 0 .774 0 1.729v20.542C0 23.227.792 24 1.771 24h20.451C23.2 24 24 23.227 24 22.271V1.729C24 .774 23.2 0 22.222 0h.003z',
+  },
+  instagram: {
+    label: 'Instagram',
+    path: 'M12 0C8.74 0 8.333.015 7.053.072 5.775.132 4.905.333 4.14.63c-.789.306-1.459.717-2.126 1.384S.935 3.35.63 4.14C.333 4.905.131 5.775.072 7.053.012 8.333 0 8.74 0 12s.015 3.667.072 4.947c.06 1.277.261 2.148.558 2.913.306.788.717 1.459 1.384 2.126.667.666 1.336 1.079 2.126 1.384.766.296 1.636.499 2.913.558C8.333 23.988 8.74 24 12 24s3.667-.015 4.947-.072c1.277-.06 2.148-.262 2.913-.558.788-.306 1.459-.718 2.126-1.384.666-.667 1.079-1.335 1.384-2.126.296-.765.499-1.636.558-2.913.06-1.28.072-1.687.072-4.947s-.015-3.667-.072-4.947c-.06-1.277-.262-2.149-.558-2.913-.306-.789-.718-1.459-1.384-2.126C21.319 1.347 20.651.935 19.86.63c-.765-.297-1.636-.499-2.913-.558C15.667.012 15.26 0 12 0zm0 2.16c3.203 0 3.585.016 4.85.071 1.17.055 1.805.249 2.227.415.562.217.96.477 1.382.896.419.42.679.819.896 1.381.164.422.36 1.057.413 2.227.057 1.266.07 1.646.07 4.85s-.015 3.585-.074 4.85c-.061 1.17-.256 1.805-.421 2.227-.224.562-.479.96-.899 1.382-.419.419-.824.679-1.38.896-.42.164-1.065.36-2.235.413-1.274.057-1.649.07-4.859.07-3.211 0-3.586-.015-4.859-.074-1.171-.061-1.816-.256-2.236-.421-.569-.224-.96-.479-1.379-.899-.421-.419-.69-.824-.9-1.38-.165-.42-.359-1.065-.42-2.235-.045-1.26-.061-1.649-.061-4.844 0-3.196.016-3.586.061-4.861.061-1.17.255-1.814.42-2.234.21-.57.479-.96.9-1.381.419-.419.81-.689 1.379-.898.42-.166 1.051-.361 2.221-.421 1.275-.045 1.65-.06 4.859-.06l.045.03zm0 3.678c-3.405 0-6.162 2.76-6.162 6.162 0 3.405 2.76 6.162 6.162 6.162 3.405 0 6.162-2.76 6.162-6.162 0-3.405-2.76-6.162-6.162-6.162zM12 16c-2.21 0-4-1.79-4-4s1.79-4 4-4 4 1.79 4 4-1.79 4-4 4zm7.846-10.405c0 .795-.646 1.44-1.44 1.44-.795 0-1.44-.646-1.44-1.44 0-.794.646-1.439 1.44-1.439.793-.001 1.44.645 1.44 1.439z',
+  },
+  twitter: {
+    label: 'X',
+    path: 'M18.901 1.153h3.68l-8.04 9.19L24 22.846h-7.406l-5.8-7.584-6.638 7.584H.474l8.6-9.83L0 1.154h7.594l5.243 6.932ZM17.61 20.644h2.039L6.486 3.24H4.298Z',
+  },
+  facebook: {
+    label: 'Facebook',
+    path: 'M9.101 23.691v-7.98H6.627v-3.667h2.474v-1.58c0-4.085 1.848-5.978 5.858-5.978.401 0 .955.042 1.468.103a8.68 8.68 0 0 1 1.141.195v3.325a8.623 8.623 0 0 0-.653-.036 26.805 26.805 0 0 0-.733-.009c-.707 0-1.259.096-1.675.309a1.686 1.686 0 0 0-.679.622c-.258.42-.374.995-.374 1.752v1.297h3.919l-.386 2.103-.287 1.564h-3.246v8.245C19.396 23.238 24 18.179 24 12.044c0-6.627-5.373-12-12-12s-12 5.373-12 12c0 5.628 3.874 10.35 9.101 11.647Z',
+  },
+  youtube: {
+    label: 'YouTube',
+    path: 'M23.498 6.186a3.016 3.016 0 0 0-2.122-2.136C19.505 3.545 12 3.545 12 3.545s-7.505 0-9.377.505A3.017 3.017 0 0 0 .502 6.186C0 8.07 0 12 0 12s0 3.93.502 5.814a3.016 3.016 0 0 0 2.122 2.136c1.871.505 9.376.505 9.376.505s7.505 0 9.377-.505a3.015 3.015 0 0 0 2.122-2.136C24 15.93 24 12 24 12s0-3.93-.502-5.814zM9.545 15.568V8.432L15.818 12l-6.273 3.568z',
+  },
+  tiktok: {
+    label: 'TikTok',
+    path: 'M12.525.02c1.31-.02 2.61-.01 3.91-.02.08 1.53.63 3.09 1.75 4.17 1.12 1.11 2.7 1.62 4.24 1.79v4.03c-1.44-.05-2.89-.35-4.2-.97-.57-.26-1.1-.59-1.62-.93-.01 2.92.01 5.84-.02 8.75-.08 1.4-.54 2.79-1.35 3.94-1.31 1.92-3.58 3.17-5.91 3.21-1.43.08-2.86-.31-4.08-1.03-2.02-1.19-3.44-3.37-3.65-5.71-.02-.5-.03-1-.01-1.49.18-1.9 1.12-3.72 2.58-4.96 1.66-1.44 3.98-2.13 6.15-1.72.02 1.48-.04 2.96-.04 4.44-.99-.32-2.15-.23-3.02.37-.63.41-1.11 1.04-1.36 1.75-.21.51-.15 1.07-.14 1.61.24 1.64 1.82 3.02 3.5 2.87 1.12-.01 2.19-.66 2.77-1.61.19-.33.4-.67.41-1.06.1-1.79.06-3.57.07-5.36.01-4.03-.01-8.05.02-12.07z',
+  },
+  github: {
+    label: 'GitHub',
+    path: 'M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12',
+  },
+  crunchbase: {
+    label: 'Crunchbase',
+    path: 'M21.6 0H2.4A2.41 2.41 0 0 0 0 2.4v19.2A2.41 2.41 0 0 0 2.4 24h19.2a2.41 2.41 0 0 0 2.4-2.4V2.4A2.41 2.41 0 0 0 21.6 0zM7.045 14.465A2.11 2.11 0 0 0 9.84 13.42h1.66a3.69 3.69 0 1 1 0-1.75H9.84a2.11 2.11 0 1 0-2.795 2.795zm11.345.845a3.55 3.55 0 0 1-1.06.63 3.68 3.68 0 0 1-3.39-.38v.38h-1.51V5.37h1.5v4.11a3.74 3.74 0 0 1 1.8-.63H16a3.67 3.67 0 0 1 2.39 6.46zm-.223-2.766a2.104 2.104 0 1 1-4.207 0 2.104 2.104 0 0 1 4.207 0z',
+  },
+}
+
+/** The "Social links" section: one round icon tile per platform the brand
+ * has, or a line saying it has none. */
+function socialLinks(data: Brand): HTMLElement {
+  const owner = data.name || data.domain || 'this brand'
+  const list = el('ul', 'socials')
+  for (const [slug, social] of Object.entries(SOCIALS)) {
+    const link = (data.links ?? []).find((l) => l.url && l.name?.toLowerCase() === slug)
+    if (!link) continue
+    const anchor = el('a', 'social-link')
+    anchor.href = link.url
+    anchor.dataset.external = ''
+    anchor.title = social.label
+    anchor.setAttribute('aria-label', `Open ${owner} on ${social.label}`)
+    anchor.innerHTML = `<svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16"><path fill="currentColor" d="${social.path}"/></svg>`
+    const item = el('li')
+    item.appendChild(anchor)
+    list.appendChild(item)
+  }
+  const section = el('div', 'section')
+  section.append(
+    el('h3', undefined, 'Social links'),
+    list.childElementCount
+      ? list
+      : el('p', 'empty-text', 'There are no social links for this brand yet.'),
+  )
+  return section
+}
+
+// About: the description on the left, the company facts and social links on
+// the right. A company row with no data is left out; a section with nothing
+// at all keeps its heading over a line saying so.
 function renderAbout(data: Brand): void {
   const panel = $('panel-about')
   panel.replaceChildren()
+  clampChecks.delete('about')
+  const columns = el('div', 'two-col')
 
-  const left = el('div', 'about-left')
-  if (data.description) {
-    left.appendChild(el('div', 'section-label', 'Description'))
-    left.appendChild(el('p', 'company-desc', data.description))
-  }
-  if (data.longDescription && data.longDescription !== data.description) {
-    const details = el('details', 'long-desc')
-    details.appendChild(el('summary', undefined, 'Read more…'))
-    for (const paragraph of data.longDescription.split(/\n+/)) {
-      if (paragraph.trim()) details.appendChild(el('p', undefined, paragraph.trim()))
-    }
-    details.ontoggle = scheduleReflow
-    left.appendChild(details)
-  }
-  const links = (data.links ?? []).filter((l) => l.url)
-  if (links.length) {
-    left.appendChild(el('div', 'section-label', 'Social Links'))
-    const row = el('div', 'social-row')
-    for (const link of links) row.appendChild(socialLink(link))
-    left.appendChild(row)
-  }
+  const long =
+    data.longDescription && data.longDescription !== data.description
+      ? data.longDescription
+          .split(/\n+/)
+          .map((paragraph) => paragraph.trim())
+          .filter(Boolean)
+      : []
+  const lead = data.description || long.shift()
+  const description = el('div', 'section')
+  description.append(
+    el('h3', undefined, 'Description'),
+    lead
+      ? expandableText('about', lead, long)
+      : el('p', 'empty-text', "There's no description for this brand yet."),
+  )
+  columns.appendChild(description)
 
   const company = data.company ?? {}
-  const facts = el('div', 'about-facts')
-  addAboutFact(facts, 'Industry', specificIndustries(company.industries))
-  addAboutFact(
+  const facts = el('dl', 'details')
+  addFact(facts, 'Industry', specificIndustries(company.industries).join(', ') || undefined)
+  addFact(
     facts,
     'Company size',
     company.employees != null ? employeeBand(company.employees) : undefined,
   )
-  addAboutFact(
+  addFact(facts, 'Founded', company.foundedYear != null ? String(company.foundedYear) : undefined)
+  addFact(facts, 'Location', hqLabel(company))
+  addFact(
     facts,
-    'Founded year',
-    company.foundedYear != null ? String(company.foundedYear) : undefined,
-  )
-  addAboutFact(facts, 'Location', hqLabel(company))
-  addAboutFact(
-    facts,
-    'Company kind',
+    'Company type',
     company.kind ? (COMPANY_KIND_LABELS[company.kind] ?? company.kind) : undefined,
   )
+  const companySection = el('div', 'section')
+  companySection.append(
+    el('h3', undefined, 'Company'),
+    facts.childElementCount
+      ? facts
+      : el('p', 'empty-text', "There's no company data for this brand yet."),
+  )
+  const side = el('div', 'col')
+  side.append(companySection, socialLinks(data))
+  columns.appendChild(side)
 
-  if (!left.childElementCount && !facts.childElementCount) {
-    panel.appendChild(el('p', 'muted', 'No company data available.'))
-    return
-  }
-  const cols = el('div', 'about-cols')
-  if (left.childElementCount) cols.appendChild(left)
-  if (facts.childElementCount) cols.appendChild(facts)
-  panel.appendChild(cols)
+  panel.appendChild(columns)
 }
 
 /* -------------------------------------------------------------- context tab */
@@ -1015,79 +1142,85 @@ let contextState: 'idle' | 'loading' | 'done' = 'idle'
 // late rejection would clobber the newer request's loading state.
 let contextSeq = 0
 
-function contextMessage(text: string, retry = false): void {
-  const panel = $('panel-context')
-  panel.replaceChildren(el('p', 'muted', text))
-  if (retry) {
-    const btn = el('button', 'btn small', 'Retry')
-    btn.onclick = () => {
-      contextState = 'idle'
-      void loadContext()
-    }
-    panel.appendChild(btn)
-  }
+function contextMessage(text: string): void {
+  $('panel-context').replaceChildren(el('p', 'muted', text))
   scheduleReflow()
 }
 
-function addChips(
-  panel: HTMLElement,
-  label: string,
-  values: string[] | undefined,
-  extraClass = '',
-): void {
-  const items = (values ?? []).filter(Boolean)
-  if (!items.length) return
-  panel.appendChild(el('div', 'section-label', label))
-  const row = el('div', 'chips')
-  for (const value of items) {
-    // Sentence case, first letter only ("Jargon-heavy language").
-    const cased = value.charAt(0).toUpperCase() + value.slice(1)
-    row.appendChild(el('span', `chip static ${extraClass}`.trim(), cased))
-  }
-  panel.appendChild(row)
+/** A block centred in the panel's fixed height, so the loading and error
+ * states take the same room as the loaded tab. */
+function showContextState(role: 'status' | 'alert', ...children: HTMLElement[]): void {
+  const block = el('div', 'panel-state')
+  block.setAttribute('role', role)
+  if (role === 'status') block.setAttribute('aria-live', 'polite')
+  block.append(...children)
+  $('panel-context').replaceChildren(block)
+  scheduleReflow()
 }
 
-// Brand voice only: summary left (clamped behind Read more), attribute and
-// avoid chips on the side.
+function showContextLoading(): void {
+  const spinner = el('span', 'spinner')
+  spinner.setAttribute('aria-hidden', 'true')
+  showContextState('status', spinner, el('span', 'panel-state-note', 'Loading brand voice'))
+}
+
+function showContextError(error: string): void {
+  const text = el('div', 'panel-state-text')
+  text.append(
+    el('strong', undefined, "Brand voice didn't load"),
+    el('span', 'panel-state-note', voiceErrorDetail(error)),
+  )
+  const retry = el('button', 'btn', 'Retry')
+  retry.type = 'button'
+  retry.onclick = () => {
+    contextState = 'idle'
+    void loadContext()
+  }
+  showContextState('alert', text, retry)
+}
+
+function chipGroup(label: string, values: string[], tone: string): HTMLElement {
+  const group = el('div', 'section')
+  group.appendChild(el('h3', undefined, label))
+  const row = el('div', 'chips')
+  // Sentence case, first letter only ("Jargon-heavy language").
+  for (const value of values) row.appendChild(el('span', `chip ${tone}`, capitalize(value)))
+  group.appendChild(row)
+  return group
+}
+
+// Brand voice only: the summary on the left (clamped behind Read more), the
+// attribute and avoid chips stacked on the right.
 function renderContext(ctx: BrandContext): void {
   const panel = $('panel-context')
   panel.replaceChildren()
+  clampChecks.delete('context')
 
   const voice = ctx.brand?.voice
   const attributes = (voice?.attributes ?? []).filter(Boolean)
   const avoid = (voice?.avoid ?? []).filter(Boolean)
   if (!voice?.summary && !attributes.length && !avoid.length) {
-    panel.appendChild(el('p', 'muted', 'No brand voice available.'))
+    panel.appendChild(emptyBlock(EMPTY_VOICE_TEXT))
     scheduleReflow()
     return
   }
 
-  const cols = el('div', 'about-cols')
-  const left = el('div', 'about-left')
-  if (voice?.summary) {
-    left.appendChild(el('div', 'section-label', 'Brand voice'))
-    const summary = el('p', 'voice-summary clamped company-desc', voice.summary)
-    left.appendChild(summary)
-    const toggle = el('button', 'read-more', 'Read more…')
-    toggle.onclick = () => {
-      summary.classList.remove('clamped')
-      toggle.remove()
-      scheduleReflow()
-    }
-    left.appendChild(toggle)
-    // Only offer Read more when the clamp actually cuts something off.
-    requestAnimationFrame(() => {
-      if (summary.scrollHeight <= summary.clientHeight + 2) toggle.remove()
-    })
+  const columns = el('div', 'two-col')
+  const description = el('div', 'section')
+  description.append(
+    el('h3', undefined, 'Description'),
+    voice?.summary
+      ? expandableText('context', voice.summary)
+      : el('p', 'empty-text', "There's no brand voice description for this brand yet."),
+  )
+  columns.appendChild(description)
+  if (attributes.length || avoid.length) {
+    const side = el('div', 'col')
+    if (attributes.length) side.appendChild(chipGroup('Attributes', attributes, 'good'))
+    if (avoid.length) side.appendChild(chipGroup('Avoid', avoid, 'avoid'))
+    columns.appendChild(side)
   }
-
-  const side = el('div', 'about-facts')
-  addChips(side, 'Attributes', attributes, 'good')
-  addChips(side, 'Avoid', avoid, 'avoid')
-
-  if (left.childElementCount) cols.appendChild(left)
-  if (side.childElementCount) cols.appendChild(side)
-  panel.appendChild(cols)
+  panel.appendChild(columns)
   scheduleReflow()
 }
 
@@ -1095,8 +1228,10 @@ async function loadContext(): Promise<void> {
   if (contextState !== 'idle') return
   const domain = brand?.domain
   if (!domain) {
+    // Brand voice is looked up by domain, so without one there is none.
     contextState = 'done'
-    contextMessage('No domain available for this brand.')
+    $('panel-context').replaceChildren(emptyBlock(EMPTY_VOICE_TEXT))
+    scheduleReflow()
     return
   }
   if (!app.getHostCapabilities()?.serverTools) {
@@ -1107,7 +1242,7 @@ async function loadContext(): Promise<void> {
     return
   }
   contextState = 'loading'
-  contextMessage('Loading brand context…')
+  showContextLoading()
   const token = ++contextSeq
   try {
     const result = await app.callServerTool({ name: 'get_brand_context', arguments: { domain } })
@@ -1123,62 +1258,17 @@ async function loadContext(): Promise<void> {
   } catch (error) {
     if (token !== contextSeq || brand?.domain !== domain) return
     contextState = 'idle'
-    contextMessage(error instanceof Error ? error.message : 'Could not load brand context.', true)
+    const raw = error instanceof Error ? error.message : ''
+    console.warn('get_brand_context failed:', raw)
+    showContextError(raw)
   }
 }
 
 /* --------------------------------------------------------------------- tabs */
 
-interface TabSpec {
-  id: string
-  label: string
-  available: (data: Brand) => boolean
-  count?: (data: Brand) => number
-}
-
-function displayableImages(data: Brand): number {
-  return (data.images ?? []).filter((i) => (i.formats ?? []).some((f) => f.src)).length
-}
-
-const TABS: TabSpec[] = [
-  {
-    id: 'about',
-    label: 'About',
-    available: (d) => Boolean(d.description || d.company || (d.links ?? []).length),
-  },
-  {
-    id: 'logos',
-    label: 'Logos',
-    available: (d) => collectAssets(d.logos ?? []).length > 0,
-    count: (d) => collectAssets(d.logos ?? []).length,
-  },
-  // Count badge on Logos only (design rule, PRD-5043).
-  {
-    id: 'colors',
-    label: 'Colors',
-    available: (d) => (d.colors ?? []).length > 0,
-  },
-  {
-    id: 'fonts',
-    label: 'Fonts',
-    available: (d) => (d.fonts ?? []).some((f) => f.name),
-  },
-  {
-    id: 'images',
-    label: 'Images',
-    available: (d) => displayableImages(d) > 0,
-  },
-  { id: 'context', label: 'Brand voice', available: (d) => Boolean(d.domain) },
-]
-
-// Tabs size themselves, so switching reports the new height to the host —
-// the card shrinks back when leaving a tall tab.
 function selectTab(id: string): void {
-  for (const [panelId, collapse] of galleryCollapsers) {
-    if (panelId !== `panel-${id}`) collapse()
-  }
-  for (const tabId of availableTabIds) {
-    $(`panel-${tabId}`)?.classList.toggle('hidden', tabId !== id)
+  for (const tab of TABS) {
+    $(`panel-${tab.id}`).classList.toggle('hidden', tab.id !== id)
   }
   for (const btn of tabsEl.querySelectorAll<HTMLButtonElement>('.tab')) {
     btn.setAttribute('aria-selected', String(btn.dataset.tab === id))
@@ -1187,16 +1277,11 @@ function selectTab(id: string): void {
   scheduleReflow()
 }
 
-function renderTabs(data: Brand): void {
+function renderTabs(): void {
   tabsEl.replaceChildren()
-  const available = TABS.filter((tab) => tab.available(data))
-  availableTabIds = available.map((tab) => tab.id)
-  tabsEl.classList.toggle('hidden', available.length < 2)
-  for (const tab of available) {
-    const btn = el('button', 'tab')
-    btn.appendChild(el('span', undefined, tab.label))
-    const count = tab.count?.(data) ?? 0
-    if (count > 0) btn.appendChild(el('span', 'tab-count', String(count)))
+  for (const tab of TABS) {
+    const btn = el('button', 'tab', tab.label)
+    btn.type = 'button'
     btn.dataset.tab = tab.id
     btn.setAttribute('role', 'tab')
     btn.onclick = () => selectTab(tab.id)
@@ -1204,68 +1289,69 @@ function renderTabs(data: Brand): void {
   }
 }
 
-/* --------------------------------------------------------------------- card */
-
-const BADGE_TOOLTIPS: Record<'claimed' | 'unclaimed', string> = {
-  claimed:
-    'The brand owner manages this profile, so updates go live the moment they push a change.',
-  unclaimed: "This brand hasn't been claimed yet. If you're the owner, click here to claim.",
+/** A line centred in the panel's minimum height, in place of content the
+ * brand does not have. */
+function emptyBlock(text: string): HTMLElement {
+  const block = el('div', 'panel-state panel-empty')
+  block.appendChild(el('span', undefined, text))
+  return block
 }
+
+/** Shows a tab's placeholder, or clears it ahead of rendering real content.
+ * Colors and Fonts keep their grid element, so it is hidden, not replaced. */
+function setTabEmpty(id: 'logos' | 'colors' | 'fonts' | 'images', text: string | undefined): void {
+  const panel = $(`panel-${id}`)
+  panel.querySelector('.panel-empty')?.remove()
+  const grid = id === 'colors' ? $('color-grid') : id === 'fonts' ? $('font-list') : undefined
+  grid?.classList.toggle('hidden', Boolean(text))
+  if (!text) return
+  if (grid) {
+    grid.replaceChildren()
+    panel.querySelector('.grid-toggle')?.remove()
+  } else {
+    panel.replaceChildren()
+    reflowChecks.delete(panel.id)
+  }
+  panel.appendChild(emptyBlock(text))
+}
+
+/* --------------------------------------------------------------------- card */
 
 function renderHeader(data: Brand, assets: BrandLogo[]): void {
   const domain = data.domain ?? ''
-  $('brand-name').textContent = data.name || domain
+  const name = data.name || domain
+  $('brand-name').textContent = name
   $('brand-domain').textContent = domain
+  cardEl.setAttribute('aria-label', `${name || 'Brand'} brand card`)
 
-  // Claim state is a seal icon next to the name: blue when claimed, muted
-  // when unclaimed; the unclaimed seal deep-links into the register flow
-  // to the register flow.
-  const badge = $<HTMLButtonElement>('claim-badge')
-  const claimed = Boolean(data.claimed)
-  badge.classList.toggle('claimed', claimed)
-  badge.classList.remove('hidden')
-  badge.setAttribute('aria-label', claimed ? 'Claimed brand' : 'Unclaimed brand')
-  badge.onclick = claimed
-    ? null
-    : () => openExternal(`https://brandfetch.com/register?alias=${encodeURIComponent(domain)}`)
-  $('badge-tip').textContent = BADGE_TOOLTIPS[claimed ? 'claimed' : 'unclaimed']
+  // The blue checkmark and its tooltip appear on claimed brands only.
+  const badge = $('claim-badge')
+  badge.classList.toggle('hidden', !data.claimed)
+  badge.setAttribute('aria-label', `Claimed by ${name}`)
 
   const headerAsset =
     assets.find((a) => a.type === 'icon') ?? assets.find((a) => a.type === 'symbol') ?? assets[0]
   const tile = $('brand-tile')
+  const logo = $<HTMLImageElement>('brand-logo')
+  const initial = $('brand-initial')
+  logo.classList.toggle('hidden', !headerAsset)
+  initial.classList.toggle('hidden', Boolean(headerAsset))
   if (headerAsset) {
     const formats = headerAsset.formats.filter((f) => f.src)
-    $<HTMLImageElement>('brand-logo').src = (
-      formats.find((f) => f.format === 'svg') ?? formats[0]
-    ).src
+    logo.src = (formats.find((f) => f.format === 'svg') ?? formats[0]).src
     tile.classList.toggle('on-dark', needsDarkTile(headerAsset.type, headerAsset.theme))
-    // Icon artwork carries its own baked background: edge to edge, radius
-    // clips it.
+    // Icon artwork carries its own baked background: edge to edge, the
+    // radius clips it.
     tile.classList.toggle('fill', headerAsset.type === 'icon')
-    tile.classList.remove('hidden')
   } else {
-    tile.classList.add('hidden')
+    // A brand with no logo gets its initial in the tile.
+    initial.textContent = name.charAt(0).toUpperCase()
+    tile.classList.remove('on-dark', 'fill')
   }
 
-  const viewBtn = $<HTMLButtonElement>('view-bf-btn')
-  viewBtn.classList.toggle('hidden', !domain)
-  viewBtn.onclick = () => openExternal(`https://brandfetch.com/${domain}`)
-}
-
-/* ------------------------------------------------ badge tooltip interaction */
-
-function initBadgeTooltip(): void {
-  const badge = $('claim-badge')
-  const tip = $('badge-tip')
-  const show = () => tip.classList.remove('hidden')
-  const hide = () => tip.classList.add('hidden')
-  badge.addEventListener('mouseenter', show)
-  badge.addEventListener('mouseleave', hide)
-  badge.addEventListener('focus', show)
-  badge.addEventListener('blur', hide)
-  document.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape') hide()
-  })
+  const view = $<HTMLAnchorElement>('view-bf-btn')
+  view.classList.toggle('hidden', !domain)
+  view.href = `https://brandfetch.com/${domain}`
 }
 
 /** Keep the host's model context pointing at the displayed brand, on first
@@ -1311,70 +1397,144 @@ function renderCard(data: Brand): void {
   const assets = collectAssets(data.logos ?? [])
 
   renderHeader(data, assets)
-  renderTabs(data)
-  if (assets.length) renderLogos(assets)
-  if (data.colors?.length) renderColors(data.colors)
-  if (data.fonts?.length) renderFonts(data.fonts)
-  if (data.images?.length) renderImages(data.images)
+  renderTabs()
+  // Every tab is always there; one the brand has nothing for says so.
+  const empty = emptyTabText(data)
+  for (const id of ['logos', 'colors', 'fonts', 'images'] as const) setTabEmpty(id, empty[id])
+  if (!empty.logos) renderLogos(assets)
+  if (!empty.colors) renderColors(data.colors ?? [])
+  if (!empty.fonts) renderFonts(data.fonts ?? [])
+  if (!empty.images) renderImages(data.images ?? [])
   renderAbout(data)
 
-  // A requested view wins when the brand has that tab; otherwise open on
-  // Logos (the card opens on a full logo), else the first available tab.
-  const available = TABS.filter((tab) => tab.available(data))
-  if (!available.length) {
-    showError(`No displayable brand data found for ${data.domain || 'this brand'}.`)
-    return
-  }
+  // A requested view opens its tab, empty or not; otherwise the card opens
+  // on Logos.
   const viewTab = requestedView ? VIEW_TABS[requestedView] : undefined
   requestedView = undefined
-  selectTab(
-    (
-      available.find((tab) => tab.id === viewTab) ??
-      available.find((tab) => tab.id === 'logos') ??
-      available[0]
-    ).id,
-  )
+  selectTab(TABS.some((tab) => tab.id === viewTab) ? (viewTab as string) : 'logos')
 
-  syncSearch(data)
+  syncSearch()
   writeModelContext(data)
 
   skeletonEl.classList.add('hidden')
   errorEl.classList.add('hidden')
   cardEl.classList.remove('hidden')
+  // The layout is settled here as well as on resize, so a first render
+  // never waits on the observer to learn how wide the card is.
   lastWidth = document.body.getBoundingClientRect().width
+  document.body.classList.toggle('narrow', lastWidth < NARROW_WIDTH)
   scheduleReflow()
 }
 
 /* ------------------------------------------------------------------- search */
 
-// A picker, not a browser (PRD-5045 5.2): five results, no pagination, closes
-// on selection. Only rendered when the host supports both the server tools
+// A picker, not a browser: five results, no pagination, closes on selection.
+// Opened from the header icon, it takes over the header and the card body
+// instead of dropping a list over them, because popovers clip inside the
+// host's frame. Only offered when the host supports both the server tools
 // this needs and model-context write-back — without write-back, switching
-// brands here would silently desync the assistant (§4), so the input hides.
+// brands here would silently desync the assistant, so the icon hides.
+const SEARCH_DEBOUNCE_MS = 100
 let searchTimer: number | undefined
 let searchSeq = 0
+
+const headerEl = $('header')
+const searchBarEl = $('search-bar')
+const searchBodyEl = $('search-body')
+const mainEl = $('main')
+const searchInput = $<HTMLInputElement>('search-input')
+const searchSpinner = $('search-spinner')
+
+// The result rows on screen and the one the arrow keys have highlighted
+// (-1 for none). Focus stays in the input, which points at the highlighted
+// row for screen readers.
+let searchRows: { button: HTMLButtonElement; result: SearchResult }[] = []
+let activeRow = -1
+
+function setActiveRow(index: number): void {
+  activeRow = index
+  searchRows.forEach((row, i) => row.button.setAttribute('aria-selected', String(i === index)))
+  if (index < 0) searchInput.removeAttribute('aria-activedescendant')
+  else searchInput.setAttribute('aria-activedescendant', searchRows[index].button.id)
+}
+
+function setSearchRows(rows: typeof searchRows): void {
+  searchRows = rows
+  searchInput.setAttribute('aria-expanded', String(rows.length > 0))
+  setActiveRow(-1)
+}
 
 function searchAvailable(): boolean {
   const caps = app.getHostCapabilities()
   return Boolean(caps?.serverTools && caps?.updateModelContext)
 }
 
-function closeSearchResults(): void {
-  const box = $('search-results')
-  box.replaceChildren()
-  box.classList.add('hidden')
+function showSearchNote(text: string): void {
+  const note = el('p', 'search-note', text)
+  note.setAttribute('role', 'status')
+  searchBodyEl.replaceChildren(note)
+  setSearchRows([])
 }
 
-function showSearchNote(text: string): void {
-  const box = $('search-results')
-  box.replaceChildren(el('div', 'search-note', text))
-  box.classList.remove('hidden')
+/** A brand opening from search, or failing to: one block centred in the
+ * search body, the same as the Brand voice tab's loading state. */
+function showSearchState(text: string, loading: boolean): void {
+  const block = el('div', 'panel-state')
+  block.setAttribute('role', 'status')
+  block.setAttribute('aria-live', 'polite')
+  if (loading) {
+    const spinner = el('span', 'spinner')
+    spinner.setAttribute('aria-hidden', 'true')
+    block.appendChild(spinner)
+  }
+  block.appendChild(el('span', 'panel-state-note', text))
+  searchBodyEl.replaceChildren(block)
+  setSearchRows([])
+}
+
+function showSearchIdle(): void {
+  searchBodyEl.replaceChildren(el('p', 'search-note', 'Find any brand by its name or domain.'))
+  setSearchRows([])
+}
+
+/** Drops any search still on its way, so its results cannot land. */
+function cancelSearch(): void {
+  clearTimeout(searchTimer)
+  searchSeq++
+  searchSpinner.classList.add('hidden')
+}
+
+function openSearch(): void {
+  // The results take the body's place at the body's height, so opening and
+  // closing search does not resize the card.
+  searchBodyEl.style.minHeight = `${Math.max(mainEl.offsetHeight, 305)}px`
+  headerEl.classList.add('hidden')
+  mainEl.classList.add('hidden')
+  searchBarEl.classList.remove('hidden')
+  searchBodyEl.classList.remove('hidden')
+  searchInput.value = ''
+  showSearchIdle()
+  searchInput.focus()
+  searchInput.select()
+  scheduleReflow()
+}
+
+function closeSearch(): void {
+  cancelSearch()
+  setSearchRows([])
+  searchBarEl.classList.add('hidden')
+  searchBodyEl.classList.add('hidden')
+  searchBodyEl.replaceChildren()
+  headerEl.classList.remove('hidden')
+  mainEl.classList.remove('hidden')
+  scheduleReflow()
 }
 
 async function selectSearchResult(result: SearchResult): Promise<void> {
   if (!result.domain) return
+  cancelSearch()
   const seq = ++selectionSeq
-  showSearchNote(`Loading ${result.name || result.domain}…`)
+  showSearchState(`Loading ${result.name || result.domain}`, true)
   try {
     const reply = await app.callServerTool({
       name: 'get_brand',
@@ -1384,84 +1544,160 @@ async function selectSearchResult(result: SearchResult): Promise<void> {
     if (seq !== selectionSeq) return
     const text = reply.content?.find((c) => c.type === 'text')
     if (reply.isError || text?.type !== 'text') throw new Error('Brand lookup failed.')
-    closeSearchResults()
     renderCard(JSON.parse(text.text) as Brand)
   } catch {
-    if (seq === selectionSeq) showSearchNote('Could not load that brand. Try another result.')
+    if (seq === selectionSeq) {
+      showSearchState('Could not load that brand. Try another result.', false)
+    }
   }
 }
 
-function renderSearchResults(results: SearchResult[]): void {
-  const box = $('search-results')
-  box.replaceChildren()
-  for (const result of results.slice(0, 5)) {
-    const row = el('button', 'search-result')
-    row.setAttribute('role', 'option')
-    if (result.icon) {
-      const img = el('img')
-      img.alt = ''
-      img.src = result.icon
-      row.appendChild(img)
-    }
-    row.appendChild(el('span', 'sr-name', result.name || result.domain || ''))
-    if (result.domain) row.appendChild(el('span', 'sr-domain', result.domain))
-    if (result.claimed) row.appendChild(el('span', 'badge claimed', 'Claimed brand'))
-    row.onclick = () => void selectSearchResult(result)
-    box.appendChild(row)
+function searchResultRow(result: SearchResult, index: number): HTMLButtonElement {
+  const name = result.name || result.domain || ''
+  const row = el('button', 'row-btn')
+  row.type = 'button'
+  row.id = `search-option-${index}`
+  row.setAttribute('role', 'option')
+  // The arrow keys reach the rows from the input, so Tab skips them.
+  row.tabIndex = -1
+  row.setAttribute('aria-label', `Open ${[name, result.domain].filter(Boolean).join(', ')}`)
+  const iconWrap = el('span', 'row-icon')
+  if (result.icon) {
+    const img = el('img')
+    img.alt = ''
+    img.src = result.icon
+    iconWrap.appendChild(img)
+  } else {
+    iconWrap.appendChild(el('span', 'row-initial', name.charAt(0).toUpperCase()))
   }
-  if (!box.childElementCount) box.appendChild(el('div', 'search-note', 'No brands found.'))
-  box.classList.remove('hidden')
+  if (result.claimed) {
+    const badge = el('span', 'row-badge')
+    badge.innerHTML = CLAIMED_ICON
+    iconWrap.appendChild(badge)
+  }
+  const text = el('span', 'row-text')
+  text.appendChild(el('span', 'row-name', name))
+  if (result.domain) text.appendChild(el('span', 'row-domain', result.domain))
+  row.append(iconWrap, text)
+  row.insertAdjacentHTML('beforeend', CHEVRON_RIGHT_ICON)
+  row.onclick = () => void selectSearchResult(result)
+  return row
+}
+
+function renderSearchResults(results: SearchResult[], query: string): void {
+  const shown = results.filter((r) => r.domain).slice(0, 5)
+  if (!shown.length) {
+    const none = el('div', 'search-none')
+    none.setAttribute('role', 'status')
+    none.append(
+      el('strong', undefined, `No brands found for “${query}”`),
+      el('span', 'muted', "Check the spelling, or try the brand's domain, like nike.com."),
+    )
+    searchBodyEl.replaceChildren(none)
+    setSearchRows([])
+    return
+  }
+  const count = el(
+    'span',
+    'search-count',
+    shown.length === 1 ? '1 brand' : `${shown.length} brands`,
+  )
+  count.setAttribute('role', 'status')
+  const list = el('ul', 'search-list')
+  list.id = 'search-list'
+  list.setAttribute('role', 'listbox')
+  list.setAttribute('aria-label', 'Search results')
+  const rows = shown.map((result, index) => ({ button: searchResultRow(result, index), result }))
+  for (const row of rows) {
+    const item = el('li')
+    item.setAttribute('role', 'presentation')
+    item.appendChild(row.button)
+    list.appendChild(item)
+  }
+  searchBodyEl.replaceChildren(count, list)
+  setSearchRows(rows)
 }
 
 async function runSearch(query: string): Promise<void> {
   const seq = ++searchSeq
+  searchSpinner.classList.remove('hidden')
   try {
     const reply = await app.callServerTool({ name: 'brand_search', arguments: { query } })
     if (seq !== searchSeq) return
     const text = reply.content?.find((c) => c.type === 'text')
     if (reply.isError || text?.type !== 'text') throw new Error('search failed')
     const parsed = JSON.parse(text.text) as SearchResult[] | { results?: SearchResult[] }
-    renderSearchResults(Array.isArray(parsed) ? parsed : (parsed.results ?? []))
+    renderSearchResults(Array.isArray(parsed) ? parsed : (parsed.results ?? []), query)
   } catch {
     if (seq === searchSeq) showSearchNote('Search unavailable')
+  } finally {
+    if (seq === searchSeq) searchSpinner.classList.add('hidden')
   }
+}
+
+/** Enter: the highlighted row, else a typed domain as it stands (indexed or
+ * not), else the full results page on brandfetch.com. */
+function submitSearch(): void {
+  if (activeRow >= 0) {
+    void selectSearchResult(searchRows[activeRow].result)
+    return
+  }
+  const query = parseSearchQuery(searchInput.value)
+  if (!query.value) return
+  if (query.isDomain) {
+    cancelSearch()
+    searchInput.value = query.value
+    void selectSearchResult({ domain: query.value })
+    return
+  }
+  openExternal(`https://brandfetch.com/search?q=${encodeURIComponent(query.value)}`)
 }
 
 function initSearch(): void {
-  const input = $<HTMLInputElement>('search-input')
-  input.addEventListener('input', () => {
-    clearTimeout(searchTimer)
-    const query = input.value.trim()
-    if (query.length < 2) {
-      closeSearchResults()
+  const openBtn = $<HTMLButtonElement>('search-open')
+  const close = (): void => {
+    closeSearch()
+    openBtn.focus()
+  }
+  openBtn.onclick = openSearch
+  $<HTMLButtonElement>('search-close').onclick = close
+  // The button does what Enter does. Enter is handled on the field, because
+  // a sandboxed frame may not let the form submit at all.
+  $<HTMLButtonElement>('search-submit').onclick = submitSearch
+  $<HTMLFormElement>('search-form').onsubmit = (event) => event.preventDefault()
+  searchInput.addEventListener('input', () => {
+    // A pasted URL is searched by its domain.
+    const query = parseSearchQuery(searchInput.value).value
+    cancelSearch()
+    // The rows still on screen answer the previous query, so Enter must not pick one of them.
+    setActiveRow(-1)
+    if (!query) {
+      showSearchIdle()
       return
     }
-    searchTimer = window.setTimeout(() => void runSearch(query), 300)
+    searchTimer = window.setTimeout(() => void runSearch(query), SEARCH_DEBOUNCE_MS)
   })
-  input.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape') closeSearchResults()
-  })
-  $<HTMLButtonElement>('search-clear').onclick = () => {
-    input.value = ''
-    closeSearchResults()
-    input.focus()
-  }
-  document.addEventListener('click', (event) => {
-    if (!(event.target as HTMLElement).closest('.search')) closeSearchResults()
+  searchInput.addEventListener('focus', () => searchInput.select())
+  searchInput.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') {
+      close()
+    } else if (event.key === 'Enter') {
+      event.preventDefault()
+      submitSearch()
+    } else if (['ArrowDown', 'ArrowUp', 'Tab'].includes(event.key) && searchRows.length) {
+      // Tab is taken over only while there are rows to move through.
+      event.preventDefault()
+      const back = event.key === 'ArrowUp' || (event.key === 'Tab' && event.shiftKey)
+      setActiveRow(stepIndex(activeRow, searchRows.length, back ? -1 : 1))
+    }
   })
 }
 
-/** Show the search bar when the host can support it, prefilled with the
- * current brand's domain. */
-function syncSearch(data: Brand): void {
-  const wrap = $('search')
-  if (!searchAvailable()) {
-    wrap.classList.add('hidden')
-    return
-  }
-  wrap.classList.remove('hidden')
-  $<HTMLInputElement>('search-input').value = data.domain ?? ''
-  closeSearchResults()
+/** Offer the search icon when the host can support it, and leave search mode
+ * whenever a brand renders. */
+function syncSearch(): void {
+  $('search-open').classList.toggle('hidden', !searchAvailable())
+  closeSearch()
 }
 
 app.ontoolinput = (params) => {
@@ -1488,13 +1724,30 @@ app.ontoolresult = (result) => {
 }
 
 initSearch()
-initBadgeTooltip()
-$<HTMLButtonElement>('dev-cta').onclick = () => openExternal('https://brandfetch.com/developers')
-$<HTMLButtonElement>('dev-home').onclick = () => openExternal('https://www.brandfetch.com')
+
+// Links cannot navigate the sandboxed frame, so each one is handed to the
+// host to open.
+document.addEventListener('click', (event) => {
+  const link = (event.target as HTMLElement).closest<HTMLAnchorElement>('a[data-external]')
+  if (!link) return
+  event.preventDefault()
+  openExternal(link.href)
+})
 
 app.onhostcontextchanged = applyHostContext
 
+// ChatGPT draws its border at the frame's edge with no inset, unlike Claude, so
+// the card pads itself there. It injects window.openai into the frame.
+const isChatGpt = () =>
+  'openai' in window || /chatgpt|openai/i.test(app.getHostVersion()?.name ?? '')
+document.body.classList.toggle('host-chatgpt', isChatGpt())
+
 app.connect().then(() => {
+  document.body.classList.toggle('host-chatgpt', isChatGpt())
   applyHostContext(app.getHostContext())
   reportSize()
 })
+
+if (import.meta.env.DEV) {
+  void import('./dev').then((dev) => dev.installDevHost(app, renderCard))
+}

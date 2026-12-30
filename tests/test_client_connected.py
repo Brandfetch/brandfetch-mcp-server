@@ -80,3 +80,39 @@ def test_tool_calls_are_not_client_events(published, credentials):
     asyncio.run(run())
 
     assert [name for name, _urn, _payload in published] == ["mcp.client.connected"]
+
+
+def test_initialize_logs_the_client_and_a_fingerprint_of_its_key(published, credentials, capsys):
+    key_token = main._api_key_var.set("secret-api-key")
+    try:
+        connect(client_name="cursor", client_version="0.9")
+    finally:
+        main._api_key_var.reset(key_token)
+
+    line = next(
+        line for line in capsys.readouterr().out.splitlines() if line.startswith("[initialize]")
+    )
+    assert "secret-api-key" not in line
+    assert f"key={main._credential_fingerprint('secret-api-key')}" in line
+    assert "client='cursor' version='0.9'" in line
+    assert f"clientId='1abcdefghijklmnopq' org='{credentials}'" in line
+
+
+def test_initialize_log_escapes_caller_supplied_fields(published, capsys):
+    client_token = main._client_id_var.set("x\n[initialize] key=deadbeef1234")
+    try:
+        connect(client_name="evil\nclient")
+    finally:
+        main._client_id_var.reset(client_token)
+
+    lines = [
+        line for line in capsys.readouterr().out.splitlines() if line.startswith("[initialize]")
+    ]
+    assert len(lines) == 1
+
+
+def test_fingerprint_is_stable_short_and_distinct_per_key():
+    assert main._credential_fingerprint("key-a") == main._credential_fingerprint("key-a")
+    assert main._credential_fingerprint("key-a") != main._credential_fingerprint("key-b")
+    assert len(main._credential_fingerprint("key-a")) == 12
+    assert main._credential_fingerprint("") == "none"

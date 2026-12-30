@@ -7,14 +7,15 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "node --test \"test/*.test.ts\""
   },
   "dependencies": {
     "@modelcontextprotocol/ext-apps": "^2.0.4"
   },
   "devDependencies": {
     "typescript": "^7.0.2",
-    "vite": "^8.3.5",
+    "vite": "^8.4.0",
     "vite-plugin-singlefile": "^2.3.4"
   }
 }

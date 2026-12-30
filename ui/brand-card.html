@@ -1,19 +1,21 @@
 <!doctype html>
 <!-- Built from services/mcp-server/ui/ — do not edit the copy in src/ui/. Rebuild with: cd services/mcp-server/ui && npm run build -->
+<!-- Colour names: "Name that Color" (ntc.js) by Chirag Mehta, https://chir.ag/projects/ntc, licensed under Creative Commons Attribution 2.5 (https://creativecommons.org/licenses/by/2.5/). -->
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Brandfetch Brand Card</title>
     <style>
-      /* Styling follows Anthropic's MCP Apps design guidelines: all chrome —
-         backgrounds, text, borders, radii, type — comes from the host style
-         tokens so the card adapts to Claude's theme automatically.
+      /* Styling follows Anthropic's MCP Apps design guidelines: the card has no
+         background of its own, so it sits on the chat, and all chrome (text,
+         borders, radii, type) comes from the host style tokens so it adapts to
+         the host's theme automatically.
 
          The tokens are aliased once here with fallbacks, rather than inlined at
          every use site, so the card still renders correctly in a host that
-         injects no tokens (Claude Desktop, local dev). The fallbacks are the
-         only place any literal colour appears. */
+         injects no tokens (local dev). The fallbacks are the only place any
+         literal chrome colour appears. */
       :root {
         --bg: var(--color-background-primary, #ffffff);
         --bg-soft: var(--color-background-secondary, #f5f4ed);
@@ -21,494 +23,222 @@
         --fg-secondary: var(--color-text-secondary, #3d3d3a);
         --fg-muted: var(--color-text-tertiary, #73726c);
         --border: var(--color-border-tertiary, rgba(31, 30, 29, 0.15));
+        --border-mid: var(--color-border-secondary, rgba(31, 30, 29, 0.3));
         --border-strong: var(--color-border-primary, rgba(31, 30, 29, 0.4));
+        --ring: var(--color-ring-primary, rgba(20, 20, 19, 0.7));
         --inverse-bg: var(--color-background-inverse, #141413);
         --inverse-fg: var(--color-text-inverse, #ffffff);
         --danger: var(--color-text-danger, #7f2c28);
-
-        --fallback-bg-success: #e9f1dc;
-        --fallback-fg-success: #265b19;
-        --fallback-bg-warning: #f6eedf;
-        --fallback-fg-warning: #5a4815;
+        --success-bg: var(--color-background-success, #e9f1dc);
+        --success-fg: var(--color-text-success, #265b19);
+        --warning-bg: var(--color-background-warning, #f6eedf);
+        --warning-fg: var(--color-text-warning, #5a4815);
 
         --stroke: var(--border-width-regular, 0.5px);
         --r-sm: var(--border-radius-sm, 6px);
         --r-md: var(--border-radius-md, 8px);
         --r-lg: var(--border-radius-lg, 10px);
-        --r-xl: var(--border-radius-xl, 12px);
         --r-full: var(--border-radius-full, 9999px);
 
         --size-caption: var(--font-text-xs-size, 12px);
         --size-body: var(--font-text-sm-size, 14px);
+        --size-title: var(--font-text-md-size, 16px);
         --size-heading: var(--font-heading-lg-size, 20px);
         --lh-body: var(--font-text-sm-line-height, 1.4);
         --lh-heading: var(--font-heading-lg-line-height, 1.25);
         --weight-regular: var(--font-weight-normal, 400);
         --weight-emphasis: var(--font-weight-semibold, 600);
 
-        /* Brandfetch blue: brand identity, allowed by the guidelines for
-           accents. Used only on the active tab underline, the primary action,
-           the claimed check and the selected-asset ring. Both tints clear
-           WCAG AA against the host background in their own theme. */
-        --accent: #0b6bfb;
-        --accent-fg: #ffffff;
+        /* Brandfetch blue is the card's one brand colour: the selected tab,
+           the selected asset, the claimed badge and the text toggles. */
+        --accent: #006bff;
+
+        /* The least height of every tab's content, so short tabs do not make
+           the card jump. Longer content makes the card taller. */
+        --panel-h: 290px;
+
+        /* The card is transparent, so the claimed badge cuts its ring out of
+           the surface the host draws behind it. */
+        --surface: #faf9f5;
 
         /* Asset backdrops are content, not chrome, and are the INVERSE of the
            artwork: `theme: light` means light artwork, which needs the dark
-           tile. Deliberately never follows Claude's theme — a white logo needs
-           a dark backdrop even in light mode (PRD-5043). */
-        /* Greyish, not pure white/black: mislabelled artwork (theme says dark
-           but the ink is light, or vice versa) stays faintly visible instead
-           of vanishing — same resilience trick as the brandfetch.com playground. */
+           tile whatever the host's theme. Greyish, not pure white or black, so
+           mislabelled artwork stays faintly visible instead of vanishing. */
         --tile-light: #f2f2f0;
-        --tile-dark: #1f1f1e;
-        --tile-dark-fg: #9c9a92;
+        --tile-dark: #30302e;
+        --tile-neutral: var(--bg-soft);
+        --chip-bg: var(--bg);
 
         color-scheme: light dark;
       }
       @media (prefers-color-scheme: dark) {
-        :root {
+        :root:not([data-theme='light']) {
           --bg: var(--color-background-primary, #30302e);
           --bg-soft: var(--color-background-secondary, #262624);
           --fg: var(--color-text-primary, #faf9f5);
           --fg-secondary: var(--color-text-secondary, #c2c0b6);
           --fg-muted: var(--color-text-tertiary, #9c9a92);
           --border: var(--color-border-tertiary, rgba(222, 220, 209, 0.15));
+          --border-mid: var(--color-border-secondary, rgba(222, 220, 209, 0.3));
           --border-strong: var(--color-border-primary, rgba(222, 220, 209, 0.4));
+          --ring: var(--color-ring-primary, rgba(250, 249, 245, 0.7));
           --inverse-bg: var(--color-background-inverse, #faf9f5);
           --inverse-fg: var(--color-text-inverse, #141413);
           --danger: var(--color-text-danger, #ee8884);
-          --fallback-bg-success: #1b4614;
-          --fallback-fg-success: #7ab948;
-          --fallback-bg-warning: #483a0f;
-          --fallback-fg-warning: #d1a041;
+          --success-bg: var(--color-background-success, #1b4614);
+          --success-fg: var(--color-text-success, #7ab948);
+          --warning-bg: var(--color-background-warning, #483a0f);
+          --warning-fg: var(--color-text-warning, #d1a041);
           --accent: #4d8dff;
-          --accent-fg: #08101f;
+          --surface: #262624;
+          --tile-light: #faf9f5;
+          --tile-neutral: var(--bg);
+          --chip-bg: var(--bg-soft);
         }
       }
       :root[data-theme='dark'] {
+        --bg: var(--color-background-primary, #30302e);
+        --bg-soft: var(--color-background-secondary, #262624);
+        --fg: var(--color-text-primary, #faf9f5);
+        --fg-secondary: var(--color-text-secondary, #c2c0b6);
+        --fg-muted: var(--color-text-tertiary, #9c9a92);
+        --border: var(--color-border-tertiary, rgba(222, 220, 209, 0.15));
+        --border-mid: var(--color-border-secondary, rgba(222, 220, 209, 0.3));
+        --border-strong: var(--color-border-primary, rgba(222, 220, 209, 0.4));
+        --ring: var(--color-ring-primary, rgba(250, 249, 245, 0.7));
+        --inverse-bg: var(--color-background-inverse, #faf9f5);
+        --inverse-fg: var(--color-text-inverse, #141413);
+        --danger: var(--color-text-danger, #ee8884);
+        --success-bg: var(--color-background-success, #1b4614);
+        --success-fg: var(--color-text-success, #7ab948);
+        --warning-bg: var(--color-background-warning, #483a0f);
+        --warning-fg: var(--color-text-warning, #d1a041);
         --accent: #4d8dff;
-        --accent-fg: #08101f;
-      }
-      :root[data-theme='light'] {
-        --accent: #0b6bfb;
-        --accent-fg: #ffffff;
+        --surface: #262624;
+        --tile-light: #faf9f5;
+        --tile-neutral: var(--bg);
+        --chip-bg: var(--bg-soft);
       }
       * {
         box-sizing: border-box;
         margin: 0;
         padding: 0;
       }
+      html,
+      body {
+        background: transparent;
+      }
       body {
         /* The host's typeface token; the fallback stack is the one the MCP
-           Apps SDK examples prescribe, never a font we picked. */
+           Apps SDK examples prescribe, never a font picked for the card. */
         font-family: var(--font-sans, system-ui, sans-serif);
-        background: var(--bg);
         color: var(--fg);
         font-size: var(--size-body);
         font-weight: var(--weight-regular);
         line-height: var(--lh-body);
       }
-      .card {
-        padding: 6px 20px 20px;
-        display: flex;
-        flex-direction: column;
-        gap: 16px;
+      body.narrow {
+        --panel-h: 520px;
       }
-      /* Header: logo tile | name+domain | CTA, meta line underneath. */
-      .header {
-        display: grid;
-        grid-template-columns: auto 1fr auto;
-        gap: 8px 14px;
-        align-items: center;
-      }
-      .brand-tile {
-        width: 56px;
-        height: 56px;
-        background: var(--tile-light);
-        border: var(--stroke) solid var(--border);
-        border-radius: var(--r-xl);
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        overflow: hidden;
-      }
-      .brand-tile img {
-        max-width: 72%;
-        max-height: 72%;
-        object-fit: contain;
-      }
-      .name-row {
-        display: flex;
-        align-items: center;
-        gap: 6px;
-      }
-      .brand-name {
-        font-size: var(--size-heading);
-        line-height: var(--lh-heading);
-        font-weight: var(--weight-emphasis);
-      }
-      .header-main {
-        min-width: 0;
-      }
-      .name-row {
-        position: relative;
-      }
-      /* Claim state is a seal icon: blue when claimed, muted when unclaimed;
-         the unclaimed seal deep-links into the register flow. */
-      .claim-seal {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        /* 44px hit area around an 18px glyph; negative margins keep the
-           visual footprint compact. */
-        flex: 0 0 44px;
-        width: 44px;
-        min-width: 44px;
-        height: 44px;
-        margin: -13px -10px;
-        padding: 0;
-        background: none;
-        border: none;
-        color: var(--fg-muted);
-        cursor: pointer;
-      }
-      .claim-seal.claimed {
-        color: var(--accent);
-        cursor: default;
-      }
-      /* Search-result rows keep the text badge. */
-      .badge {
-        font-size: var(--size-caption);
-        font-weight: var(--weight-emphasis);
-        color: var(--accent);
-        background: var(--bg-soft);
-        border: var(--stroke) solid var(--border);
-        border-radius: var(--r-full);
-        padding: 3px 10px;
-        white-space: nowrap;
-      }
-      .tooltip {
-        position: absolute;
-        top: calc(100% + 6px);
-        left: 0;
-        z-index: 30;
-        max-width: 280px;
-        background: var(--inverse-bg);
-        color: var(--inverse-fg);
-        font-size: var(--size-caption);
-        font-weight: var(--weight-regular);
-        line-height: var(--lh-body);
-        border-radius: var(--r-sm);
-        padding: 6px 10px;
-      }
-      .brand-domain {
-        color: var(--fg-muted);
-      }
-      .header-cta {
-        align-self: center;
-      }
-      /* In-widget brand search (PRD-5045 5.2): a picker, not a browser. */
-      .search {
-        position: relative;
-      }
-      .search-icon {
-        position: absolute;
-        left: 16px;
-        top: 50%;
-        transform: translateY(-50%);
-        display: inline-flex;
-        color: var(--fg-muted);
-        pointer-events: none;
-      }
-      .search-clear {
-        position: absolute;
-        right: 4px;
-        top: 50%;
-        transform: translateY(-50%);
-        width: 44px;
-        height: 44px;
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        padding: 0;
-        background: none;
-        border: none;
-        color: var(--fg-muted);
-        cursor: pointer;
-      }
-      .search-clear:hover {
-        color: var(--fg);
-      }
-      .search input {
+      button,
+      input {
         font: inherit;
-        width: 100%;
-        min-height: 44px;
-        padding: 10px 48px 10px 44px;
-        color: var(--fg);
-        background: var(--bg);
-        border: 1px solid var(--border);
-        border-radius: var(--r-full);
-        outline: none;
+        color: inherit;
       }
-      .search input:focus {
-        border-color: var(--border-strong);
-      }
-      .search input::placeholder {
-        color: var(--fg-muted);
-      }
-      .search-results {
-        position: absolute;
-        top: calc(100% + 4px);
-        left: 0;
-        right: 0;
-        z-index: 40;
-        background: var(--bg);
-        border: var(--stroke) solid var(--border-strong);
-        border-radius: var(--r-md);
-        overflow: hidden;
-      }
-      .search-result {
-        font: inherit;
-        display: flex;
-        align-items: center;
-        gap: 10px;
-        width: 100%;
-        min-height: 44px;
-        padding: 8px 12px;
-        background: none;
-        border: none;
-        color: var(--fg);
-        cursor: pointer;
-        text-align: left;
-      }
-      .search-result:hover,
-      .search-result:focus {
-        background: var(--bg-soft);
-      }
-      .search-result img {
-        width: 24px;
-        height: 24px;
-        border-radius: var(--r-sm);
-        flex: 0 0 auto;
-      }
-      .search-result .sr-domain {
-        color: var(--fg-muted);
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-      }
-      .search-result .badge {
-        margin-left: auto;
-      }
-      .search-note {
-        display: flex;
-        align-items: center;
-        min-height: 44px;
-        padding: 8px 12px;
-        color: var(--fg-muted);
-      }
-      .btn {
-        font: inherit;
-        font-weight: var(--weight-emphasis);
-        min-height: 44px;
-        padding: 10px 18px;
-        border-radius: var(--r-md);
-        border: var(--stroke) solid var(--border-strong);
-        background: var(--bg);
-        color: var(--fg);
-        cursor: pointer;
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        gap: 8px;
-      }
-      .btn.small {
-        padding: 8px 14px;
-      }
-      .btn.primary {
-        background: var(--accent);
-        border-color: var(--accent);
-        color: var(--accent-fg);
-      }
-      .btn.contrast {
-        background: var(--bg-soft);
-        border-color: var(--border);
-        color: var(--fg);
-      }
-      .btn.text {
-        background: none;
-        border-color: transparent;
-        padding: 10px 4px;
-      }
-      /* The header CTA keeps a light outline at rest; hover strengthens it. */
-      #view-bf-btn {
-        border-color: var(--border);
-        padding: 10px 14px;
-      }
-      #view-bf-btn:hover {
-        border-color: var(--border-strong);
-      }
-      .btn:hover {
-        border-color: var(--fg-muted);
-      }
-      .btn.primary:hover,
-      .btn.contrast:hover {
-        border-color: var(--border-strong);
-      }
-      .btn:disabled {
-        opacity: 0.5;
-        cursor: default;
-      }
-      .btn-icon {
-        display: inline-flex;
-      }
-      .tabs {
-        display: flex;
-        gap: 24px;
-        flex-wrap: wrap;
-      }
-      .tab {
-        font: inherit;
-        font-weight: var(--weight-emphasis);
-        min-height: 44px;
-        padding: 8px 2px;
-        background: none;
-        border: none;
-        border-bottom: 2px solid transparent;
-        margin-bottom: -1px;
-        color: var(--fg-muted);
+      button {
         cursor: pointer;
       }
-      .tab:hover {
+      button:focus-visible,
+      a:focus-visible,
+      input:focus-visible {
+        outline: 2px solid var(--ring);
+        outline-offset: 2px;
+      }
+      a {
         color: var(--fg-secondary);
       }
-      .tab[aria-selected='true'] {
+      a:hover {
         color: var(--fg);
-        border-bottom-color: var(--accent);
       }
-      .tab-count {
-        color: var(--fg-muted);
-        margin-left: 8px;
-        display: none;
+      .hidden {
+        display: none !important;
       }
-      .tab[aria-selected='true'] .tab-count {
-        display: inline;
-      }
-      /* All tabs share one height (the tallest); shorter tabs top-align. */
-      .panels {
-        position: relative;
-      }
-      .panel {
-        display: flex;
-        flex-direction: column;
-        gap: 14px;
-      }
-      /* Gallery (logos + images tabs): preview grows to match the grid. */
-      .g-layout {
-        display: flex;
-        gap: 16px;
-        align-items: stretch;
-        flex-wrap: wrap;
-      }
-      .preview {
-        flex: 1 1 326px;
-        min-width: 0;
-        border: 1px solid var(--border);
-        border-radius: var(--r-xl);
-        display: flex;
-        flex-direction: column;
-        overflow: hidden;
-        background: var(--bg);
-      }
-      .preview-canvas {
-        flex: 1 1 auto;
-        min-height: 180px;
-        position: relative;
-        background: var(--tile-light);
-        padding: 20px;
-      }
-      /* Absolutely positioned so the artwork's natural size can never drive
-         the row height — switching logos must not resize the preview
-         — switching logos must not resize the card. The row is sized by the grid (or the
-         180px floor); the image just fits inside it. */
-      .preview img {
+      .sr-only {
         position: absolute;
-        inset: 0;
-        margin: auto;
-        max-width: 80%;
-        max-height: 80%;
-        object-fit: contain;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip: rect(0 0 0 0);
       }
-      .preview.image .preview-canvas img {
-        max-width: 100%;
-        max-height: 100%;
-        border-radius: var(--r-xs, 4px);
+      .muted {
+        color: var(--fg-muted);
       }
-      .preview.fixed .preview-canvas {
-        flex: 0 0 180px;
-        min-height: 180px;
+      /* The host draws its own border around the card and already insets the
+         frame from it, so a few pixels here bring the gap to about 16px and
+         keep focus rings from being clipped at the frame's edge. */
+      .card {
+        padding: 4px;
+        display: flex;
+        flex-direction: column;
+        gap: 16px;
       }
-      .preview-caption {
+      /* ChatGPT draws its border at the frame's edge, so the card insets
+         itself and fills the frame with ChatGPT's own sidebar surface. */
+      body.host-chatgpt .card {
+        padding: 16px;
+        background: #f9f9f9;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root:not([data-theme='light']) body.host-chatgpt .card {
+          background: #181818;
+        }
+      }
+      :root[data-theme='dark'] body.host-chatgpt .card {
+        background: #181818;
+      }
+
+      /* Header: icon with the claimed badge | name and domain | search | CTA. */
+      .header {
         display: flex;
         align-items: center;
-        justify-content: space-between;
         gap: 12px;
-        padding: 10px 14px;
-        border-top: 1px solid var(--border);
+        min-height: 48px;
       }
-      .preview-label {
-        font-size: var(--size-caption);
-        font-weight: var(--weight-emphasis);
-        color: var(--fg-muted);
-        text-transform: capitalize;
+      .brand-icon {
+        position: relative;
+        flex: none;
+        width: 48px;
+        height: 48px;
       }
-      /* Light-ink artwork (theme: "light") needs a dark tile to be visible. */
-      .preview.on-dark .preview-canvas,
-      .thumb.on-dark,
-      .brand-tile.on-dark {
-        background: var(--tile-dark);
-      }
-      .preview-meta {
-        font-size: var(--size-caption);
-        color: var(--fg-muted);
-        text-align: right;
-      }
-      /* One continuous grid: assets flow in sorted order and wrap when a row
-         fills — no forced break between asset types (PRD-5043). */
-      /* Columns auto-fill the available width so tiles stay readable —
-         a fixed column count reads too dense on most brands. */
-      .g-thumbs {
-        flex: 0 0 auto;
-        width: clamp(60px, 38%, 340px);
-        display: grid;
-        grid-template-columns: repeat(auto-fill, minmax(60px, 1fr));
-        gap: 8px;
-        align-content: start;
-      }
-      .thumb {
-        aspect-ratio: 1;
-        min-width: 44px;
-        min-height: 44px;
-        padding: 0;
+      .brand-tile {
+        width: 48px;
+        height: 48px;
+        border-radius: var(--r-full);
         background: var(--tile-light);
-        border: 1px solid var(--border);
-        border-radius: var(--r-lg);
+        border: var(--stroke) solid var(--border);
         display: flex;
         align-items: center;
         justify-content: center;
         overflow: hidden;
-        cursor: pointer;
+        font-size: var(--size-heading);
+        font-weight: var(--weight-emphasis);
+        color: #141413;
       }
-      .thumb img {
-        max-width: 70%;
-        max-height: 70%;
+      .brand-tile.on-dark {
+        background: var(--tile-dark);
+        color: #faf9f5;
+      }
+      .brand-tile img {
+        max-width: 62%;
+        max-height: 62%;
         object-fit: contain;
-        pointer-events: none;
       }
-      /* Icon-type artwork ships its own baked background: run it edge to
-         edge and let the radius clip it. */
-      .thumb.fill img,
+      /* Icon artwork ships its own baked background: it runs edge to edge
+         and the radius clips it. */
+      .brand-tile.fill {
+        border: 0;
+      }
       .brand-tile.fill img {
         width: 100%;
         height: 100%;
@@ -516,401 +246,1042 @@
         max-height: none;
         object-fit: cover;
       }
-      .thumb[aria-pressed='true'] {
-        border-color: var(--accent);
-        outline: 1px solid var(--accent);
+      .claim-badge {
+        position: absolute;
+        right: -3px;
+        bottom: -3px;
+        display: flex;
+        padding: 2px;
+        border: 0;
+        border-radius: var(--r-full);
+        background: var(--surface);
+        cursor: help;
       }
-      /* Narrow containers (mobile reflow): the thumbnail grid moves under the
-         preview and spans the full width instead of squeezing to two columns. */
-      body.narrow .g-layout {
+      .tooltip {
+        position: absolute;
+        z-index: 10;
+        top: calc(100% + 10px);
+        left: 0;
+        width: max-content;
+        max-width: 260px;
+        padding: 8px 10px;
+        border-radius: var(--r-md);
+        background: var(--inverse-bg);
+        color: var(--inverse-fg);
+        font-size: var(--size-caption);
+        line-height: 1.4;
+        pointer-events: none;
+        visibility: hidden;
+        opacity: 0;
+        transition: opacity 0.12s ease;
+      }
+      .claim-badge:hover + .tooltip,
+      .claim-badge:focus-visible + .tooltip {
+        visibility: visible;
+        opacity: 1;
+      }
+      .header-main {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        min-width: 0;
+        flex: 1 1 auto;
+      }
+      .brand-name,
+      .brand-domain {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .brand-name {
+        font-size: var(--size-heading);
+        line-height: var(--lh-heading);
+        font-weight: var(--weight-emphasis);
+      }
+      .brand-domain {
+        color: var(--fg-muted);
+      }
+      /* Control sizes follow Claude's MCP Apps kit: compact on the wide
+         layout, and at least 44px to the touch on the narrow one. */
+      .icon-btn {
+        width: 32px;
+        height: 32px;
+        flex: none;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        border: 0;
+        border-radius: var(--r-md);
+        background: transparent;
+        color: var(--fg-secondary);
+      }
+      .icon-btn svg {
+        width: 20px;
+        height: 20px;
+      }
+      .cta-btn {
+        flex: none;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        min-height: 36px;
+        padding: 0 16px;
+        border-radius: var(--r-md);
+        border: var(--stroke) solid var(--border-strong);
+        background: transparent;
+        color: var(--fg);
+        font-weight: var(--weight-emphasis);
+        white-space: nowrap;
+        text-decoration: none;
+      }
+      .cta-btn svg {
+        flex: none;
+        width: 20px;
+        height: 20px;
+      }
+      /* Narrow widths give the freed space to the brand name: the CTA keeps
+         only its arrow, and it and the icon buttons are 36px with no border. */
+      body.narrow .header {
+        gap: 8px;
+      }
+      body.narrow .icon-btn,
+      body.narrow .cta-btn {
+        width: 36px;
+        height: 36px;
+        padding: 0;
+        border: 0;
+      }
+      body.narrow .cta-btn {
+        color: var(--fg-secondary);
+      }
+      body.narrow .cta-btn span {
+        display: none;
+      }
+      body.narrow .icon-btn svg {
+        width: 24px;
+        height: 24px;
+      }
+      /* The arrow glyph is lighter than the search icon beside it, so it is
+         drawn larger to read as large. */
+      body.narrow .cta-btn svg {
+        width: 32px;
+        height: 32px;
+        /* Drawn at 32px on a 24px grid, so 1.5 renders as the search icon's 2px. */
+        stroke-width: 1.5;
+      }
+      .icon-btn:hover,
+      .cta-btn:hover,
+      .row-btn:hover,
+      .row-btn[aria-selected='true'],
+      .carousel-btn:hover,
+      .format-chip[aria-checked='false']:hover,
+      .btn:hover {
+        background-color: var(--bg-soft);
+      }
+
+      /* Search replaces the header with a field and the card body with the
+         results, since popovers clip inside the host's frame. */
+      /* One box, like the host's own chat input: the field has no chrome of
+         its own, and no focus ring by design, so the caret is the focus cue. */
+      .search-field {
+        flex: 1 1 auto;
+        min-width: 0;
+        min-height: 40px;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 0 6px 0 12px;
+        border-radius: var(--r-md);
+        border: 1px solid var(--border-mid);
+        background: var(--bg);
+      }
+      body.narrow .search-field {
+        min-height: 44px;
+        padding-left: 16px;
+        border-radius: 14px;
+        border-width: var(--stroke);
+        box-shadow: 0 1.5px 1.5px rgba(0, 0, 0, 0.05);
+        font-size: 15px;
+      }
+      .search-field input {
+        flex: 1 1 auto;
+        min-width: 0;
+        height: 28px;
+        border: 0;
+        background: none;
+        color: var(--fg);
+        outline: none;
+      }
+      .search-field input::placeholder {
+        color: var(--fg-muted);
+      }
+      .search-field input::-webkit-search-cancel-button {
+        display: none;
+      }
+      .search-field .spinner {
+        flex: none;
+      }
+      .search-submit {
+        flex: none;
+        width: 28px;
+        height: 28px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        border: 0;
+        border-radius: var(--r-sm);
+        background: var(--inverse-bg);
+        color: var(--inverse-fg);
+      }
+      .search-submit:hover {
+        opacity: 0.9;
+      }
+      .search-body {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+      .search-note {
+        padding: 4px 4px 0;
+        color: var(--fg-muted);
+      }
+      .search-count {
+        padding: 0 4px;
+        font-size: var(--size-caption);
+        color: var(--fg-muted);
+      }
+      .search-list {
+        list-style: none;
+        display: flex;
         flex-direction: column;
       }
-      body.narrow .g-thumbs {
+      .row-btn {
         width: 100%;
-      }
-      body.narrow .g-actions {
-        margin-left: 0;
-      }
-      .asset-footer {
+        min-height: 56px;
         display: flex;
         align-items: center;
         gap: 12px;
-        margin-top: 12px;
-        flex-wrap: wrap;
-      }
-      .avail-label {
-        font-weight: var(--weight-regular);
-        color: var(--fg-muted);
-      }
-      .seg {
-        display: inline-flex;
-        background: var(--bg-soft);
-        border: var(--stroke) solid var(--border);
-        border-radius: var(--r-full);
-        padding: 3px;
-      }
-      .seg button {
-        font: inherit;
-        font-size: 11px;
-        font-weight: var(--weight-emphasis);
-        text-transform: uppercase;
-        position: relative;
-        min-height: 30px;
-        padding: 4px 12px;
-        border: var(--stroke) solid transparent;
-        border-radius: var(--r-full);
-        background: none;
-        color: var(--fg-muted);
-        cursor: pointer;
-      }
-      /* Compact control, full-size touch target. */
-      .seg button::before {
-        content: '';
-        position: absolute;
-        inset: -7px 0;
-      }
-      .seg button[aria-pressed='true'] {
-        background: var(--bg);
-        border-color: var(--border);
-        color: var(--fg);
-      }
-      .g-actions {
-        margin-left: auto;
-        display: flex;
-        gap: 10px;
-        flex-wrap: wrap;
-      }
-      /* Section titles read as plain bold labels. */
-      .section-label {
-        font-weight: var(--weight-emphasis);
-        color: var(--fg);
-        margin-top: 8px;
-      }
-      .muted {
-        color: var(--fg-muted);
-      }
-      .chips {
-        display: flex;
-        gap: 8px;
-        flex-wrap: wrap;
-      }
-      .chip {
-        font: inherit;
-        font-size: var(--size-caption);
-        font-weight: var(--weight-emphasis);
-        min-height: 44px;
-        padding: 6px 14px;
-        display: inline-flex;
-        align-items: center;
+        padding: 6px 8px;
+        border: 0;
         border-radius: var(--r-md);
-        border: var(--stroke) solid var(--border-strong);
-        background: var(--bg);
+        background: transparent;
         color: var(--fg);
-        cursor: pointer;
+        text-align: left;
       }
-      .chip.static {
-        cursor: default;
-        min-height: 0;
-        border-color: transparent;
+      .row-icon {
+        position: relative;
+        flex: none;
+        width: 36px;
+        height: 36px;
+      }
+      .row-icon img,
+      .row-icon .row-initial {
+        width: 36px;
+        height: 36px;
         border-radius: var(--r-full);
-      }
-      /* Voice chips: attributes on the success tint, avoid on the warning
-         tint. */
-      .chip.good {
-        background: var(--color-background-success, var(--fallback-bg-success));
-        color: var(--color-text-success, var(--fallback-fg-success));
-      }
-      .chip.avoid {
-        background: var(--color-background-warning, var(--fallback-bg-warning));
-        color: var(--color-text-warning, var(--fallback-fg-warning));
-      }
-      .voice-summary.clamped {
-        display: -webkit-box;
-        -webkit-line-clamp: 5;
-        -webkit-box-orient: vertical;
-        overflow: hidden;
-      }
-      .read-more {
-        font: inherit;
-        font-weight: var(--weight-emphasis);
-        color: var(--accent);
-        background: none;
-        border: none;
-        padding: 0;
-        min-height: 44px;
+        object-fit: cover;
         display: flex;
         align-items: center;
-        cursor: pointer;
+        justify-content: center;
+        border: var(--stroke) solid var(--border);
+        background: var(--tile-light);
+        color: #141413;
+        font-weight: var(--weight-emphasis);
       }
-      /* Colors — swatch fills are brand content, left exactly as the API returns. */
-      .color-grid {
-        display: grid;
-        grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
-        gap: 16px;
+      .row-badge {
+        position: absolute;
+        right: -3px;
+        bottom: -3px;
+        display: flex;
+        padding: 1.5px;
+        border-radius: var(--r-full);
+        background: var(--surface);
       }
-      .color-card {
-        font: inherit;
+      .row-text {
         display: flex;
         flex-direction: column;
-        align-items: stretch;
-        background: none;
-        border: none;
-        color: var(--fg);
-        cursor: pointer;
-        text-align: left;
-        padding: 0;
+        min-width: 0;
+        flex: 1 1 auto;
       }
-      .color-swatch {
+      .row-name {
+        font-weight: var(--weight-emphasis);
+      }
+      .row-domain {
+        font-size: var(--size-caption);
+        color: var(--fg-muted);
+      }
+      .row-name,
+      .row-domain {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .row-btn > svg {
+        flex: none;
+        color: var(--fg-muted);
+      }
+      .search-none {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        padding: 4px 4px 0;
+      }
+      .search-none strong {
+        font-weight: var(--weight-emphasis);
+      }
+
+      .main {
+        display: flex;
+        flex-direction: column;
+        gap: 16px;
+      }
+      .tabs {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0 12px;
+        border-bottom: var(--stroke) solid var(--border);
+      }
+      /* Narrow widths keep the tabs on one row, spread across its width, and
+         scrolling sideways when even the tighter tabs do not fit. */
+      body.narrow .tabs {
+        flex-wrap: nowrap;
+        justify-content: space-between;
+        gap: 0 2px;
+        overflow-x: auto;
+        scrollbar-width: none;
+      }
+      body.narrow .tabs::-webkit-scrollbar {
+        display: none;
+      }
+      body.narrow .tab {
+        flex: none;
+        padding: 0 4px;
+        font-size: 13px;
+      }
+      .tab {
+        min-height: 44px;
+        padding: 0 6px;
+        margin-bottom: calc(-1 * var(--stroke));
+        background: none;
+        border: 0;
+        border-bottom: 2px solid transparent;
+        color: var(--fg-muted);
+      }
+      .tab:hover {
+        color: var(--fg-secondary);
+      }
+      .tab[aria-selected='true'] {
+        color: var(--fg);
+        font-weight: var(--weight-emphasis);
+        border-bottom-color: var(--accent);
+      }
+      .panel {
+        display: flex;
+        flex-direction: column;
+        gap: 16px;
+        min-height: var(--panel-h);
+      }
+      h3,
+      .asset-name {
+        font-size: var(--size-title);
+        line-height: 1.4;
+        font-weight: var(--weight-emphasis);
+      }
+
+      /* Gallery (Logos and Images): preview and asset picker on the left,
+         details and actions on the right; the columns wrap when narrow. */
+      .g-layout {
+        flex: 1 1 auto;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 20px;
+      }
+      .g-main {
+        flex: 3 1 300px;
+        min-width: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+      }
+      .g-side {
+        flex: 2 1 220px;
+        min-width: 0;
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+        gap: 16px;
+      }
+      /* The gallery stacks on the same switch as the rest of the narrow
+         layout, not on its own flex bases, so the two cannot disagree. */
+      body.narrow .g-layout {
+        flex-direction: column;
+        flex-wrap: nowrap;
+      }
+      body.narrow .g-main,
+      body.narrow .g-side {
+        flex: none;
+      }
+      body.narrow .g-side {
+        justify-content: flex-start;
+      }
+      /* Wide: the preview and the details share the first row, at the details'
+         height, and the asset picker takes a full-width row under a divider.
+         g-main dissolves so its preview and carousel lay out as rows of
+         g-layout; narrow keeps them stacked inside it. */
+      body:not(.narrow) .g-main {
+        display: contents;
+      }
+      body:not(.narrow) .preview {
+        position: relative;
+        order: 1;
+        flex: 3 1 300px;
+        min-width: 0;
+        height: auto;
+        min-height: 210px;
+      }
+      /* The preview takes its height from the details, so the image is kept
+         out of that calculation: its percentages then size against the
+         stretched preview, and a tall image can't grow the row. */
+      body:not(.narrow) .preview img {
+        position: absolute;
+        inset: 0;
+        margin: auto;
+      }
+      body:not(.narrow) .g-side {
+        order: 2;
+      }
+      body:not(.narrow) .g-carousel {
+        order: 3;
+        flex: 1 1 100%;
+        min-width: 0;
+        padding-top: 20px;
+        border-top: var(--stroke) solid var(--border);
+      }
+      body:not(.narrow) .carousel-btn {
+        top: calc(50% + 10px);
+      }
+      /* The gallery is as tall as its content: no minimum to stretch a lone
+         asset's row and push the actions down. */
+      body:not(.narrow) #panel-logos,
+      body:not(.narrow) #panel-images {
+        min-height: 0;
+      }
+      /* Narrow: preview, gap and thumbnails stack in one column. */
+      .preview {
+        height: 210px;
+        border-radius: var(--r-lg);
+        background: var(--tile-light);
+        border: var(--stroke) solid var(--border);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        overflow: hidden;
+      }
+      body.narrow .preview {
+        height: 144px;
+      }
+      body.narrow .preview.single {
+        height: 156px;
+      }
+      .preview.on-dark,
+      .thumb.on-dark {
+        background: var(--tile-dark);
+      }
+      .preview[data-kind='image'],
+      .thumb[data-kind='image'] {
+        background: var(--tile-neutral);
+      }
+      .preview img {
+        object-fit: contain;
+      }
+      .preview[data-kind='logo'] img {
+        max-width: 72%;
+        max-height: 60%;
+      }
+      .preview[data-kind='symbol'] img {
+        width: 104px;
+        height: 104px;
+      }
+      .preview[data-kind='icon'] img {
+        width: 104px;
+        height: 104px;
+        border-radius: var(--r-full);
+        object-fit: cover;
+      }
+      .preview[data-kind='image'] img {
+        max-width: 100%;
+        max-height: 100%;
+      }
+      /* The asset picker is a one-row carousel. The fade is a mask on the
+         scroller because the card has no background to fade into. */
+      .g-carousel {
+        position: relative;
+      }
+      .g-thumbs {
+        --fade-left: 0px;
+        --fade-right: 0px;
+        display: flex;
+        flex-wrap: nowrap;
+        gap: 8px;
+        overflow-x: auto;
+        padding: 2px;
+        margin: -2px;
+        scroll-behavior: smooth;
+        scrollbar-width: none;
+      }
+      .g-thumbs::-webkit-scrollbar {
+        display: none;
+      }
+      .g-thumbs.fade-left {
+        --fade-left: 48px;
+      }
+      .g-thumbs.fade-right {
+        --fade-right: 48px;
+      }
+      .g-thumbs.fade-left,
+      .g-thumbs.fade-right {
+        -webkit-mask-image: linear-gradient(
+          to right,
+          transparent 0,
+          #000 var(--fade-left),
+          #000 calc(100% - var(--fade-right)),
+          transparent 100%
+        );
+        mask-image: linear-gradient(
+          to right,
+          transparent 0,
+          #000 var(--fade-left),
+          #000 calc(100% - var(--fade-right)),
+          transparent 100%
+        );
+      }
+      .carousel-btn {
+        position: absolute;
+        top: 50%;
+        transform: translateY(-50%);
+        width: 36px;
+        height: 36px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        border-radius: var(--r-full);
+        border: var(--stroke) solid var(--border-mid);
+        background: var(--bg);
+        color: var(--fg);
+        box-shadow: 0 1px 3px 0 rgba(0, 0, 0, 0.16);
+      }
+      .carousel-btn.prev {
+        left: 4px;
+      }
+      .carousel-btn.next {
+        right: 4px;
+      }
+      .thumb {
+        flex: none;
+        width: 68px;
         height: 68px;
+        padding: 0;
+        border-radius: var(--r-md);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        overflow: hidden;
+        background: var(--tile-light);
+        border: var(--stroke) solid var(--border);
+      }
+      /* Wide: the row holds eight thumbnails; more scroll in the carousel. */
+      body:not(.narrow) .thumb {
+        width: calc((100% - 56px) / 8);
+        height: auto;
+        aspect-ratio: 1;
+      }
+      body:not(.narrow) .thumb[data-kind='logo'] img {
+        width: 81%;
+        max-width: 81%;
+        max-height: 65%;
+      }
+      body:not(.narrow) .thumb[data-kind='symbol'] img {
+        width: 50%;
+        height: 50%;
+      }
+      body:not(.narrow) .thumb[data-kind='icon'] img {
+        width: 72%;
+        height: 72%;
+      }
+      .thumb[aria-pressed='true'] {
+        box-shadow: 0 0 0 2px var(--accent);
+      }
+      .thumb img {
+        object-fit: contain;
+        pointer-events: none;
+      }
+      .thumb[data-kind='logo'] img {
+        max-width: 55px;
+        max-height: 44px;
+      }
+      .thumb[data-kind='symbol'] img {
+        width: 34px;
+        height: 34px;
+      }
+      .thumb[data-kind='icon'] img {
+        width: 49px;
+        height: 49px;
+        border-radius: var(--r-full);
+        object-fit: cover;
+      }
+      .thumb[data-kind='image'] img {
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+      }
+      .g-details {
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+      }
+      .details {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+      }
+      .detail-row {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 12px;
+        min-height: 36px;
+      }
+      .detail-row dt {
+        color: var(--fg-muted);
+      }
+      .detail-row dd {
+        text-align: right;
+      }
+      .format-chips {
+        display: inline-flex;
+        flex-wrap: wrap;
+        justify-content: flex-end;
+        align-items: center;
+        gap: 4px;
+      }
+      .format-chip {
+        position: relative;
+        height: 28px;
+        padding: 0 8px;
+        border-radius: var(--r-sm);
+        font-size: var(--size-caption);
+        line-height: 1;
+        font-weight: var(--weight-emphasis);
+        background: transparent;
+        border: var(--stroke) solid var(--border-strong);
+        color: var(--fg);
+      }
+      /* The chip stays 28px to the eye and reaches 44px to the touch. */
+      body.narrow .format-chip::before {
+        content: '';
+        position: absolute;
+        inset: -9px 0;
+      }
+      .format-chip[aria-checked='true'] {
+        background: var(--inverse-bg);
+        border-color: var(--inverse-bg);
+        color: var(--inverse-fg);
+      }
+      .g-actions {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+      .btn {
+        min-height: 36px;
+        padding: 0 16px;
+        border-radius: var(--r-md);
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+        font-weight: var(--weight-emphasis);
+        background: transparent;
+        border: var(--stroke) solid var(--border-strong);
+        color: var(--fg);
+        white-space: nowrap;
+      }
+      .btn.primary,
+      .btn.primary:hover {
+        border-color: transparent;
+        background: var(--inverse-bg);
+        color: var(--inverse-fg);
+      }
+      .btn.primary:hover {
+        opacity: 0.9;
+      }
+      .btn:disabled {
+        opacity: 0.5;
+        cursor: default;
+      }
+      body.narrow .btn {
+        min-height: 44px;
+        border-radius: var(--r-full);
+        font-size: 16px;
+      }
+      body.narrow .btn:not(.primary) {
+        border: 1px solid var(--border-mid);
+      }
+
+      /* Colors and Fonts share one tile grid. Swatch fills are brand content,
+         left exactly as the API returns them. */
+      .tile-grid {
+        display: grid;
+        gap: 16px;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+      }
+      body.narrow .tile-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+      /* A collapsed grid shows two rows of four when wide and three rows of
+         two when narrow. A grid of seven or eight fits whole when wide, so
+         its toggle only shows once the card turns narrow. */
+      .tile-grid.collapsed > :nth-child(n + 9),
+      body.narrow .tile-grid.collapsed > :nth-child(n + 7) {
+        display: none;
+      }
+      body:not(.narrow) .tile-grid.fits-wide + .grid-toggle {
+        display: none;
+      }
+      .grid-toggle {
+        align-self: flex-start;
+      }
+      .tile-card {
+        position: relative;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        min-width: 0;
+      }
+      .swatch-btn {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        border: 0;
+        background: none;
+        text-align: left;
+        color: var(--fg);
+        min-width: 0;
+      }
+      .swatch {
+        position: relative;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        width: 100%;
+        height: 120px;
         border-radius: var(--r-lg);
         border: var(--stroke) solid var(--border);
       }
-      .color-role {
-        font-weight: var(--weight-emphasis);
-        margin-top: 8px;
-        text-transform: capitalize;
+      body.narrow .swatch {
+        height: 96px;
       }
-      .color-hex {
-        color: var(--fg-muted);
-      }
-      /* Fonts */
-      .font-row {
-        font: inherit;
-        display: flex;
-        align-items: center;
-        gap: 16px;
-        min-height: 44px;
-        padding: 26px 0 26px 8px;
-        background: none;
-        border: none;
-        border-bottom: var(--stroke) solid var(--border);
-        color: var(--fg);
-        cursor: pointer;
-        text-align: left;
-        width: 100%;
+      .swatch.font {
+        background: var(--tile-neutral);
+        line-height: 1;
       }
       .font-sample {
-        width: 56px;
-        height: 56px;
-        font-size: var(--size-heading);
-        flex: 0 0 auto;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        background: var(--bg-soft);
-        color: var(--fg-secondary);
-        border: var(--stroke) solid var(--border);
-        border-radius: var(--r-md);
-        font-weight: var(--weight-emphasis);
+        font-size: 40px;
+        letter-spacing: -0.01em;
       }
-      .font-name {
-        font-weight: var(--weight-emphasis);
+      /* A custom font can't be drawn here, so its sample stays a faint
+         placeholder instead of showing a stand-in typeface. */
+      .font-sample.placeholder {
+        opacity: 0.12;
       }
-      .font-detail {
-        font-size: var(--size-caption);
-        color: var(--fg-muted);
-      }
-      /* About: one composed section — text left, company context right
-         (PRD-5045 5.1). Columns stack on narrow widths. */
-      .about-cols {
-        display: flex;
-        gap: 40px;
-        align-items: flex-start;
-      }
-      .about-left {
-        flex: 1 1 0;
-        min-width: 0;
-        display: flex;
-        flex-direction: column;
-        gap: 12px;
-      }
-      .about-left p + p {
-        margin-top: 8px;
-      }
-      .about-facts {
-        flex: 1 1 0;
-        min-width: 0;
-        display: flex;
-        flex-direction: column;
-        gap: 18px;
-      }
-      body.narrow .about-cols {
-        flex-direction: column;
-      }
-      body.narrow .about-facts {
-        width: 100%;
-      }
-      .social-row {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 8px;
-      }
-      .social-link {
-        width: 44px;
-        height: 44px;
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        color: var(--fg-secondary);
-        background: var(--bg-soft);
-        border: none;
-        border-radius: var(--r-full);
-        cursor: pointer;
-      }
-      .social-link:hover {
-        background: var(--bg-soft);
+      /* The colour's name or the font's source, inside the tile. Colour names
+         take an ink picked against the swatch. */
+      .swatch-tag {
+        position: absolute;
+        left: 10px;
+        right: 10px;
+        bottom: 8px;
+        font-size: 13px;
+        line-height: 1.3;
         color: var(--fg);
-      }
-      /* Developer footer strip: one quiet row of chrome — mark + attribution
-         left, slogan centred, CTA right. */
-      .dev-footer {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-        margin: 4px -20px -20px;
-        padding: 6px 20px;
-        border-top: var(--stroke) solid var(--border);
-        background: var(--bg-soft);
-        font-size: var(--size-caption);
-      }
-      .dev-home {
-        display: inline-flex;
-        align-items: center;
-        gap: 8px;
-        min-height: 44px;
-        padding: 0;
-        background: none;
-        border: none;
-        cursor: pointer;
-      }
-      /* Brandfetch purple gradient on the attribution. */
-      .dev-mark {
-        display: inline-flex;
-        color: #8a63f6;
-        flex: 0 0 auto;
-      }
-      .dev-line1 {
-        font-weight: var(--weight-emphasis);
-        background: linear-gradient(90deg, #8a63f6 0%, #5c7cfa 100%);
-        -webkit-background-clip: text;
-        background-clip: text;
-        color: transparent;
-        white-space: nowrap;
-      }
-      .dev-line2 {
-        flex: 1 1 auto;
         text-align: left;
-        margin-left: 16px;
-        color: var(--fg-muted);
         white-space: nowrap;
         overflow: hidden;
         text-overflow: ellipsis;
       }
-      .dev-cta {
-        margin-left: auto;
-        font: inherit;
-        font-size: var(--size-caption);
-        font-weight: var(--weight-emphasis);
-        display: inline-flex;
-        align-items: center;
-        gap: 4px;
-        min-height: 44px;
-        padding: 0 4px;
-        background: none;
-        border: none;
-        color: var(--fg-muted);
-        cursor: pointer;
-        white-space: nowrap;
+      .swatch-tag.mono {
+        font-variant-numeric: tabular-nums;
       }
-      body.narrow .dev-line2 {
-        display: none;
+      .swatch-tag.on-light {
+        color: #141413;
       }
-      /* Narrow viewports: the header CTA keeps only its glyph so it can't
-         collide with the brand name. */
-      body.narrow #view-bf-btn .btn-label {
-        display: none;
+      .swatch-tag.on-dark {
+        color: #ffffff;
       }
-      /* Google-hosted fonts link out to their specimen page. */
+      /* Google Fonts sits left of the copy chip, over the font tile. */
       .font-link {
-        margin-left: auto;
+        position: absolute;
+        top: 8px;
+        right: 40px;
+        width: 28px;
+        height: 28px;
+        border-radius: var(--r-full);
         display: inline-flex;
         align-items: center;
-        min-height: 44px;
-        padding: 0 10px;
-        font-size: var(--size-caption);
+        justify-content: center;
+        background: var(--chip-bg);
+        border: var(--stroke) solid var(--border);
+      }
+      .copy-chip {
+        position: absolute;
+        top: 8px;
+        right: 8px;
+        width: 28px;
+        height: 28px;
+        border-radius: var(--r-full);
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        background: var(--chip-bg);
+        color: var(--fg);
+        border: var(--stroke) solid var(--border);
+      }
+      /* On a colour swatch the chip keeps one look in both themes. */
+      .copy-chip.on-color {
+        background: rgba(255, 255, 255, 0.9);
+        color: #141413;
+        border: 0;
+      }
+      .swatch-row {
+        display: flex;
+        justify-content: space-between;
+        align-items: baseline;
+        gap: 8px;
+      }
+      .swatch-label {
         font-weight: var(--weight-emphasis);
-        color: var(--accent);
-        cursor: pointer;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
         white-space: nowrap;
       }
-      /* The "+N more" tile that reveals the rest of an oversized asset grid. */
-      .thumb.view-more {
-        font-size: var(--size-caption);
-        font-weight: var(--weight-emphasis);
-        color: var(--fg-secondary);
-        background: var(--bg-soft);
-        text-align: center;
+      .swatch-label.mono {
+        font-variant-numeric: tabular-nums;
       }
-      /* Borderless company facts: bold label over plain value. */
-      .fact-label {
-        font-weight: var(--weight-emphasis);
-        color: var(--fg);
+      .swatch-value {
+        color: var(--fg-muted);
+        white-space: nowrap;
       }
-      .fact-value {
-        color: var(--fg-secondary);
-        margin-top: 4px;
+
+      /* About and Brand voice: clamped text on the left, short facts on the
+         right; the columns stack when narrow. */
+      .two-col {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        align-items: start;
+        gap: 28px 40px;
       }
-      .about-left .long-desc {
-        margin-top: -8px;
+      body.narrow .two-col {
+        grid-template-columns: minmax(0, 1fr);
       }
-      .long-desc summary {
-        cursor: pointer;
+      .two-col > :only-child {
+        grid-column: 1 / -1;
+      }
+      .col {
+        display: flex;
+        flex-direction: column;
+        gap: 24px;
+        min-width: 0;
+      }
+      .expandable {
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+        align-items: flex-start;
+      }
+      .expandable p {
+        font-size: 15px;
+        line-height: 1.6;
+      }
+      .expandable .lead.clamped {
+        display: -webkit-box;
+        -webkit-line-clamp: 3;
+        -webkit-box-orient: vertical;
+        overflow: hidden;
+      }
+      .expandable-more {
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+      }
+      .text-toggle {
+        min-height: 32px;
+        border: 0;
+        background: none;
         color: var(--accent);
         font-weight: var(--weight-emphasis);
-        min-height: 44px;
+      }
+      .section {
         display: flex;
-        align-items: center;
+        flex-direction: column;
+        gap: 12px;
+        min-width: 0;
       }
-      .long-desc p {
-        margin-top: 8px;
-        color: var(--fg-muted);
+      .fact-row {
+        min-height: 28px;
       }
-      /* Context */
-      .quote {
-        font-weight: var(--weight-emphasis);
-      }
-      .context-row {
-        padding: 10px;
-        border: var(--stroke) solid var(--border);
-        border-radius: var(--r-lg);
-      }
-      .context-row-title {
-        font-weight: var(--weight-emphasis);
+      .socials {
+        list-style: none;
         display: flex;
+        flex-wrap: wrap;
         align-items: center;
         gap: 8px;
       }
-      .context-row-tag {
-        font-size: var(--size-caption);
-        font-weight: var(--weight-emphasis);
-        color: var(--fg-muted);
-        border: var(--stroke) solid var(--border);
+      .social-link {
+        width: 36px;
+        height: 36px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
         border-radius: var(--r-full);
-        padding: 1px 8px;
-        text-transform: capitalize;
+        background: var(--tile-neutral);
+        color: var(--fg-secondary);
+        text-decoration: none;
       }
-      .context-row-body {
+      .social-link:hover {
+        color: var(--fg);
+      }
+      .empty-text {
+        font-size: 15px;
+        line-height: 1.6;
         color: var(--fg-muted);
-        margin-top: 2px;
       }
-      .skeleton .preview,
-      .skeleton .line {
-        animation: pulse 1.4s ease-in-out infinite;
+      /* Brand voice while it loads or after it fails: centred in the same
+         height the loaded tab takes. */
+      .panel-state {
+        flex: 1 1 auto;
+        min-height: var(--panel-h);
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 12px;
+        text-align: center;
       }
-      .line {
-        height: 14px;
-        border-radius: var(--r-sm);
+      .panel-state[role='alert'] {
+        gap: 16px;
+      }
+      .panel-state-text {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        max-width: 320px;
+      }
+      .panel-state-text strong {
+        font-weight: var(--weight-emphasis);
+      }
+      .panel-state-note {
+        color: var(--fg-secondary);
+      }
+      .panel-empty span {
+        max-width: 320px;
+        color: var(--fg-muted);
+      }
+      .spinner {
+        width: 24px;
+        height: 24px;
+        border-radius: var(--r-full);
+        border: 2px solid var(--border-mid);
+        border-top-color: var(--fg);
+        animation: spin 0.8s linear infinite;
+      }
+      .spinner.small {
+        width: 16px;
+        height: 16px;
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .spinner {
+          animation-duration: 2.4s;
+        }
+      }
+      @keyframes spin {
+        to {
+          transform: rotate(360deg);
+        }
+      }
+      .chips {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+      }
+      .chip {
+        display: inline-flex;
+        align-items: center;
+        min-height: 24px;
+        padding: 2px 10px;
+        border-radius: var(--r-full);
+        font-size: var(--size-caption);
+        line-height: 1.4;
+        font-weight: var(--weight-emphasis);
+      }
+      .chip.good {
+        background: var(--success-bg);
+        color: var(--success-fg);
+      }
+      .chip.avoid {
+        background: var(--warning-bg);
+        color: var(--warning-fg);
+      }
+
+      /* The footer's text ends where the card's padding begins, as the brand
+         icon starts at it up top. The link keeps a 44px tap area by reaching
+         up into the gap above the divider, never past the card's edge, where
+         the host's frame would cut it off. */
+      .footer {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: flex-end;
+        justify-content: space-between;
+        gap: 4px 12px;
+        border-top: var(--stroke) solid var(--border);
+        padding-top: 4px;
+        font-size: var(--size-caption);
+      }
+      .footer-note {
+        color: var(--fg-muted);
+      }
+      .footer-cta,
+      .footer-cta:hover {
+        color: var(--accent);
+      }
+      .footer-cta {
+        display: inline-flex;
+        align-items: flex-end;
+        gap: 4px;
+        min-height: 44px;
+        margin-top: -14px;
+        font-weight: var(--weight-emphasis);
+        text-decoration: none;
+      }
+
+      body.narrow .footer {
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 2px;
+        padding-top: 14px;
+        text-align: center;
+      }
+      body.narrow .footer-cta {
+        min-height: 28px;
+        margin-top: -6px;
+      }
+
+      .skeleton .skeleton-block {
         background: var(--bg-soft);
+        border-radius: var(--r-sm);
+        animation: pulse 1.4s ease-in-out infinite;
       }
       @keyframes pulse {
         0%,
@@ -923,10 +1294,7 @@
       }
       .error {
         color: var(--danger);
-        padding: 20px;
-      }
-      .hidden {
-        display: none !important;
+        padding: 20px 4px;
       }
       /* Shown when the host refuses clipboard access: the value, selected,
          for the user to copy with the keyboard. */
@@ -942,13 +1310,10 @@
         background: var(--bg);
         border: var(--stroke) solid var(--border-strong);
         border-radius: var(--r-md);
-        font-size: var(--size-body);
       }
       .manual-copy input {
         flex: 1;
         min-width: 0;
-        font: inherit;
-        color: var(--fg);
         background: transparent;
         border: none;
         outline: none;
@@ -962,45 +1327,74 @@
   <body>
     <div id="skeleton" class="card skeleton">
       <div class="header">
-        <div class="brand-tile"></div>
-        <div>
-          <div class="line" style="width: 140px; height: 22px"></div>
-          <div class="line" style="width: 100px; margin-top: 8px"></div>
+        <div class="skeleton-block" style="width: 48px; height: 48px; border-radius: 9999px"></div>
+        <div class="header-main">
+          <div class="skeleton-block" style="width: 140px; height: 22px"></div>
+          <div class="skeleton-block" style="width: 100px; height: 14px; margin-top: 6px"></div>
         </div>
-        <div></div>
       </div>
-      <div class="g-layout">
-        <div class="preview"></div>
-      </div>
+      <div class="skeleton-block" style="height: 222px; border-radius: 10px"></div>
     </div>
 
-    <div id="card" class="card hidden">
-      <div class="search hidden" id="search">
-        <span class="search-icon" aria-hidden="true">
+    <section id="card" class="card hidden">
+      <div class="header" id="header">
+        <span class="brand-icon">
+          <span class="brand-tile" id="brand-tile">
+            <img id="brand-logo" alt="" />
+            <span id="brand-initial" aria-hidden="true"></span>
+          </span>
+          <button
+            type="button"
+            id="claim-badge"
+            class="claim-badge hidden"
+            aria-describedby="badge-tip"
+          >
+            <svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16">
+              <circle cx="12" cy="12" r="11" fill="var(--accent)" />
+              <path
+                d="m7.5 12.5 3 3 6-6.5"
+                fill="none"
+                stroke="#ffffff"
+                stroke-width="2.5"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              />
+            </svg>
+          </button>
+          <span id="badge-tip" role="tooltip" class="tooltip"
+            >The brand owner manages this profile, so changes go live on brand update.</span
+          >
+        </span>
+        <div class="header-main">
+          <h2 class="brand-name" id="brand-name"></h2>
+          <span class="brand-domain" id="brand-domain"></span>
+        </div>
+        <button type="button" id="search-open" class="icon-btn hidden" aria-label="Search brands">
           <svg
+            aria-hidden="true"
             viewBox="0 0 24 24"
-            width="18"
-            height="18"
+            width="20"
+            height="20"
             fill="none"
             stroke="currentColor"
             stroke-width="2"
             stroke-linecap="round"
             stroke-linejoin="round"
           >
-            <circle cx="11" cy="11" r="8" />
-            <path d="m21 21-4.35-4.35" />
+            <circle cx="11" cy="11" r="7" />
+            <path d="m20 20-3.5-3.5" />
           </svg>
-        </span>
-        <input
-          id="search-input"
-          type="text"
-          placeholder="Type a brand name or URL to search"
-          autocomplete="off"
-          spellcheck="false"
-          aria-label="Search brands"
-        />
-        <button id="search-clear" class="search-clear" aria-label="Clear search">
+        </button>
+        <a
+          id="view-bf-btn"
+          class="cta-btn"
+          href="https://brandfetch.com"
+          aria-label="View on Brandfetch"
+          data-external
+        >
+          <span>View on Brandfetch</span>
           <svg
+            aria-hidden="true"
             viewBox="0 0 24 24"
             width="16"
             height="16"
@@ -1008,101 +1402,100 @@
             stroke="currentColor"
             stroke-width="2"
             stroke-linecap="round"
+            stroke-linejoin="round"
+          >
+            <path d="M7 17 17 7M8 7h9v9" />
+          </svg>
+        </a>
+      </div>
+
+      <div class="header hidden" id="search-bar">
+        <form class="search-field" id="search-form" role="search">
+          <label for="search-input" class="sr-only">Search brands</label>
+          <input
+            id="search-input"
+            type="search"
+            placeholder="Type a brand name or URL to search"
+            autocomplete="off"
+            spellcheck="false"
+            role="combobox"
+            aria-autocomplete="list"
+            aria-controls="search-list"
+            aria-expanded="false"
+          />
+          <span id="search-spinner" class="spinner small hidden" aria-hidden="true"></span>
+          <button type="button" id="search-submit" class="search-submit" aria-label="Search">
+            <svg
+              aria-hidden="true"
+              viewBox="0 0 24 24"
+              width="18"
+              height="18"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <circle cx="11" cy="11" r="7" />
+              <path d="m20 20-3.5-3.5" />
+            </svg>
+          </button>
+        </form>
+        <button type="button" id="search-close" class="icon-btn" aria-label="Close search">
+          <svg
             aria-hidden="true"
+            viewBox="0 0 24 24"
+            width="18"
+            height="18"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
           >
             <path d="M18 6 6 18M6 6l12 12" />
           </svg>
         </button>
-        <div id="search-results" class="search-results hidden" role="listbox"></div>
       </div>
-      <div class="header">
-        <div class="brand-tile" id="brand-tile"><img id="brand-logo" alt="" /></div>
-        <div class="header-main">
-          <div class="name-row">
-            <span class="brand-name" id="brand-name"></span>
-            <button id="claim-badge" class="claim-seal hidden" aria-describedby="badge-tip">
-              <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
-                <path
-                  fill="currentColor"
-                  d="M12 1.2 14.5 3l3-.4 1.2 2.8 2.8 1.2-.4 3 1.9 2.4-1.9 2.4.4 3-2.8 1.2-1.2 2.8-3-.4-2.5 1.8L9.5 21l-3 .4-1.2-2.8-2.8-1.2.4-3L1 12l1.9-2.4-.4-3 2.8-1.2L6.5 2.6l3 .4z"
-                />
-                <path fill="var(--bg)" d="m10.6 14.7-2.5-2.5-1.3 1.3 3.8 3.8 6.6-6.6-1.3-1.3z" />
-              </svg>
-            </button>
-            <span id="badge-tip" class="tooltip hidden" role="tooltip"></span>
+
+      <div id="search-body" class="search-body hidden"></div>
+
+      <div id="main" class="main">
+        <div class="tabs" id="tabs" role="tablist" aria-label="Brand details"></div>
+
+        <div id="panels">
+          <div id="panel-about" class="panel hidden"></div>
+          <div id="panel-logos" class="panel hidden"></div>
+          <div id="panel-colors" class="panel hidden">
+            <div class="tile-grid" id="color-grid"></div>
           </div>
-          <div class="brand-domain" id="brand-domain"></div>
-        </div>
-        <div class="header-cta">
-          <button id="view-bf-btn" class="btn text" aria-label="View on Brandfetch">
-            <span class="btn-label">View on Brandfetch</span>
-            <span class="btn-icon">
-              <svg
-                viewBox="0 0 24 24"
-                width="15"
-                height="15"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="2"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                aria-hidden="true"
-              >
-                <path
-                  d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"
-                />
-              </svg>
-            </span>
-          </button>
+          <div id="panel-fonts" class="panel hidden">
+            <div class="tile-grid" id="font-list"></div>
+          </div>
+          <div id="panel-images" class="panel hidden"></div>
+          <div id="panel-context" class="panel hidden"></div>
         </div>
       </div>
 
-      <div class="tabs hidden" id="tabs" role="tablist"></div>
-
-      <div class="panels" id="panels">
-        <div id="panel-logos" class="panel hidden"></div>
-        <div id="panel-colors" class="panel hidden">
-          <div class="color-grid" id="color-grid"></div>
-        </div>
-        <div id="panel-fonts" class="panel hidden">
-          <div id="font-list"></div>
-        </div>
-        <div id="panel-images" class="panel hidden"></div>
-        <div id="panel-about" class="panel hidden"></div>
-        <div id="panel-context" class="panel hidden"></div>
-      </div>
-
-      <div class="dev-footer">
-        <button id="dev-home" class="dev-home" aria-label="Open brandfetch.com">
-          <span class="dev-mark" aria-hidden="true">
-            <svg viewBox="0 0 29 31" width="13" height="14" fill="none" aria-hidden="true">
-              <path
-                fill="currentColor"
-                d="M29 7.54605C29 9.47222 28.316 11.1378 26.9481 12.5428C25.5802 13.9251 23.5852 14.9222 20.9634 15.534C22.377 15.9192 23.4484 16.5537 24.1781 17.4375C24.9077 18.2987 25.2724 19.2956 25.2724 20.4287C25.2724 22.2189 24.7025 23.7713 23.5625 25.0855C22.4454 26.3998 20.8039 27.4195 18.638 28.1447C16.4721 28.8472 13.8616 29.1985 10.8066 29.1985C9.66666 29.1985 8.75472 29.1645 8.07075 29.0965C8.04796 29.7309 7.77438 30.2068 7.25 30.5241C6.72562 30.8414 6.05307 31 5.23231 31C4.41156 31 3.84159 30.8187 3.52241 30.4561C3.22603 30.0936 3.10062 29.561 3.14623 28.8586C3.35141 25.686 3.75039 22.3662 4.34316 18.8991C4.93593 15.4094 5.68829 12.0442 6.60024 8.80373C6.75982 8.23721 7.07901 7.84064 7.55778 7.61404C8.03656 7.38743 8.66353 7.27412 9.43868 7.27412C10.8294 7.27412 11.5248 7.65936 11.5248 8.42983C11.5248 8.74708 11.4564 9.10965 11.3196 9.51754C10.7268 11.2851 10.134 13.6871 9.54127 16.7237C8.9485 19.7375 8.52674 22.6156 8.27594 25.3575C9.37028 25.448 10.2594 25.4934 10.9434 25.4934C14.1352 25.4934 16.4721 25.0401 17.954 24.1338C19.4587 23.2046 20.2111 22.0263 20.2111 20.5987C20.2111 19.6016 19.778 18.7632 18.9116 18.0833C18.0681 17.4035 16.6431 17.0296 14.6368 16.9616C14.1808 16.939 13.8616 16.8257 13.6792 16.6217C13.4968 16.4178 13.4057 16.0892 13.4057 15.636C13.4057 14.9788 13.5425 14.4463 13.816 14.0384C14.0896 13.6305 14.5912 13.4152 15.3208 13.3925C16.9395 13.3472 18.3986 13.1093 19.6981 12.6787C21.0204 12.2482 22.0578 11.6477 22.8101 10.8772C23.5625 10.0841 23.9387 9.1663 23.9387 8.1239C23.9387 6.80958 23.2889 5.77851 21.9894 5.0307C20.6899 4.26024 18.6949 3.875 16.0047 3.875C13.5652 3.875 11.2056 4.19226 8.92571 4.82676C6.64584 5.4386 4.70793 6.2204 3.11203 7.17215C2.38246 7.6027 1.7669 7.81798 1.26533 7.81798C0.854953 7.81798 0.53577 7.68202 0.307783 7.41009C0.102594 7.1155 0 6.75292 0 6.32237C0 5.75585 0.113994 5.26864 0.341981 4.86075C0.592768 4.45285 1.17414 3.98831 2.08608 3.46711C4.00118 2.37939 6.24685 1.52961 8.82311 0.917763C11.3994 0.305921 14.0326 0 16.7229 0C20.8494 0 23.9272 0.691156 25.9564 2.07347C27.9855 3.45577 29 5.27998 29 7.54605Z"
-              />
-            </svg>
-          </span>
-          <span class="dev-line1">Powered by Brandfetch</span>
-        </button>
-        <span class="dev-line2">The brand layer for modern products and AI agents</span>
-        <button id="dev-cta" class="dev-cta">
-          Try our APIs
+      <div class="footer">
+        <span class="footer-note">The brand layer for modern products and AI agents</span>
+        <a class="footer-cta" href="https://brandfetch.com/developers" data-external>
+          <span>Build with Brandfetch APIs</span>
           <svg
+            aria-hidden="true"
             viewBox="0 0 24 24"
-            width="12"
-            height="12"
+            width="16"
+            height="16"
             fill="none"
             stroke="currentColor"
             stroke-width="2"
             stroke-linecap="round"
             stroke-linejoin="round"
-            aria-hidden="true"
           >
             <path d="M7 17 17 7M8 7h9v9" />
           </svg>
-        </button>
+        </a>
       </div>
-    </div>
+    </section>
 
     <div id="error" class="error hidden"></div>
 

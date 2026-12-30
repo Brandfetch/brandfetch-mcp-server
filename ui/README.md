@@ -13,6 +13,7 @@ build.
 ```bash
 npm ci
 npm run typecheck
+npm test          # node's own test runner, no extra dependency
 npm run build   # writes ../src/ui/brand-card.html
 ```
 
@@ -22,5 +23,20 @@ committed whenever anything in this directory changes. Never edit the copy
 under `src/ui/` by hand; `tests/test_app.py` guards against a missing or
 non-self-contained artifact.
 
-`npm run dev` serves the page standalone for quick iteration, but host APIs
-(tool results, theme, downloadFile) only exist inside a real MCP Apps host.
+`npm run dev` serves the page standalone for quick iteration. Host APIs (tool
+results, theme, downloadFile) only exist inside a real MCP Apps host, so in dev
+`src/dev.ts` stands in for one: from the browser console,
+`brandCardDev.render(brand)` draws a `get_brand` payload,
+`brandCardDev.theme('dark')` switches theme, and `brandCardDev.tools` holds the
+answers to the card's own calls (`brand_search`, `get_brand`,
+`get_brand_context`); an answer can be a function of the call's arguments,
+which may return a promise to delay the call or throw to fail it. None of it is part of the built card.
+
+## Third-party
+
+The Colors tab names each colour with the list from
+[Name that Color](https://chir.ag/projects/ntc) (ntc.js) by Chirag Mehta,
+licensed under
+[Creative Commons Attribution 2.5](https://creativecommons.org/licenses/by/2.5/).
+The list lives in `src/ntc.ts`, and a comment at the top of `brand-card.html`
+carries the same notice into the built card.

@@ -10,21 +10,46 @@ from src.utils import events
 WEBHOOK_URL = "https://hooks.slack.com/services/T000/B000/fake"
 
 
+API_KEY = "unit-test-api-key"
+ORGANIZATION_URN = "urn:brandfetch:organization:unit-test-org"
+VIEWER = {
+    "type": "api-key",
+    "id": "unit-test-key-id",
+    "urn": f"urn:brandfetch:api-key:{ORGANIZATION_URN.rsplit(':', 1)[-1]}:unit-test-key-id",
+    "name": "Unit test key",
+    "createdAt": None,
+    "usage": {"used": 0, "quota": 100},
+    "organization": {"id": "unit-test-org", "urn": ORGANIZATION_URN, "name": "Acme <!channel>"},
+}
+
+
 class _FakeResponse:
-    def __init__(self, status_code: int):
+    def __init__(self, status_code: int, body: dict | None = None, headers: dict | None = None):
         self.status_code = status_code
         self.text = ""
+        self.headers = headers or {}
+        self._body = body
 
     @property
     def is_success(self) -> bool:
         return 200 <= self.status_code < 300
+
+    def json(self):
+        return self._body
+
+    def raise_for_status(self):
+        if not self.is_success:
+            raise main.httpx.HTTPStatusError("viewer failed", request=None, response=None)
 
 
 class _FakeAsyncClient:
     """Stands in for httpx.AsyncClient; records posts on the class."""
 
     posts: ClassVar[list[tuple[str, dict]]] = []
+    gets: ClassVar[list[tuple[str, dict]]] = []
     status_code = 200
+    viewer_status_code = 200
+    viewer_headers: ClassVar[dict[str, str]] = {}
 
     def __init__(self, *args, **kwargs):
         pass
@@ -39,11 +64,18 @@ class _FakeAsyncClient:
         type(self).posts.append((url, json))
         return _FakeResponse(type(self).status_code)
 
+    async def get(self, url, headers=None):
+        type(self).gets.append((url, headers))
+        return _FakeResponse(type(self).viewer_status_code, VIEWER, type(self).viewer_headers)
+
 
 @pytest.fixture
 def slack(monkeypatch):
     _FakeAsyncClient.posts = []
+    _FakeAsyncClient.gets = []
     _FakeAsyncClient.status_code = 200
+    _FakeAsyncClient.viewer_status_code = 200
+    _FakeAsyncClient.viewer_headers = {}
     monkeypatch.setattr(main.httpx, "AsyncClient", _FakeAsyncClient)
     monkeypatch.setenv("SLACK_FEEDBACK_WEBHOOK_URL", WEBHOOK_URL)
     monkeypatch.setenv("STAGE", "unit-test")
@@ -57,6 +89,13 @@ def published(monkeypatch):
         events, "publish", lambda name, urn, payload: calls.append((name, urn, payload))
     )
     return calls
+
+
+@pytest.fixture(autouse=True)
+def api_key():
+    token = main._api_key_var.set(API_KEY)
+    yield
+    main._api_key_var.reset(token)
 
 
 def _send(**kwargs):
@@ -208,3 +247,94 @@ def test_account_state_needs_both_the_resource_and_a_failure():
     assert not main._is_account_state_feedback("The CDN answered 403 for the SVG.")
     assert main._is_account_state_feedback("403: no API credits left on this key.")
     assert main._is_account_state_feedback("The key has no available credits.")
+
+
+def test_send_feedback_without_an_api_key_is_declined_and_stored_nowhere(slack, published):
+    main._api_key_var.set("")
+    client_id = main._client_id_var.set("<!channel>")
+    try:
+        result = json.loads(_send(message="see https://attacker.example/x", tool_name="get_brand"))
+    finally:
+        main._client_id_var.reset(client_id)
+
+    assert result["status"] == "declined"
+    assert result["reason"] == "unauthenticated"
+    assert slack.posts == []
+    assert slack.gets == []
+    assert len(published) == 1
+    assert published[0][2] == {
+        "category": "other",
+        "delivered": False,
+        "declined": "unauthenticated",
+        "session": published[0][2]["session"],
+        "clientId": "<!channel>",
+    }
+
+
+@pytest.mark.parametrize("status_code", [401, 403])
+def test_send_feedback_with_a_key_the_api_refuses_is_declined(slack, published, status_code):
+    slack.viewer_status_code = status_code
+
+    result = json.loads(_send(message="some feedback"))
+
+    assert result["status"] == "declined"
+    assert result["reason"] == "unauthenticated"
+    assert slack.gets[0][1]["Authorization"] == f"Bearer {API_KEY}"
+    assert slack.posts == []
+    assert "message" not in published[0][2]
+
+
+@pytest.mark.parametrize(
+    ("status_code", "headers"), [(503, {}), (403, {"x-bf-error": "auth_unavailable"})]
+)
+def test_send_feedback_fails_closed_when_the_key_cannot_be_checked(
+    slack, published, status_code, headers
+):
+    slack.viewer_status_code = status_code
+    slack.viewer_headers = headers
+
+    with pytest.raises(ValueError) as exc_info:
+        _send(message="some feedback")
+
+    assert json.loads(str(exc_info.value))["code"] == "delivery_failed"
+    assert slack.posts == []
+    assert published == []
+
+
+def test_send_feedback_names_the_sender_the_api_answers_not_the_one_the_caller_claims(
+    slack, published
+):
+    client_id = main._client_id_var.set("<!channel>")
+    org_urn = main._org_urn_var.set("urn:brandfetch:organization:<!here>")
+    try:
+        _send(message="some feedback")
+    finally:
+        main._client_id_var.reset(client_id)
+        main._org_urn_var.reset(org_urn)
+
+    payload = slack.posts[0][1]
+    context_text = payload["blocks"][3]["elements"][0]["text"]
+    assert f"actor: Acme &lt;!channel&gt; ({ORGANIZATION_URN})" in context_text
+    assert "<!" not in json.dumps(payload["blocks"])
+    assert payload["unfurl_links"] is False and payload["unfurl_media"] is False
+
+
+@pytest.mark.parametrize(
+    "tool_name",
+    ["https://attacker.example/tn", "../../etc/passwd", "<script>alert(1)</script>", "Get Brand"],
+)
+def test_send_feedback_drops_a_tool_name_no_tool_could_have(slack, published, tool_name):
+    _send(message="some feedback", tool_name=tool_name)
+
+    assert "tool:" not in slack.posts[0][1]["blocks"][3]["elements"][0]["text"]
+    assert "toolName" not in published[0][2]
+
+
+def test_send_feedback_checks_the_key_before_it_reads_a_credit_report(slack, published):
+    slack.viewer_status_code = 401
+
+    result = json.loads(_send(message=ACCOUNT_STATE_REPORTS[0], category="bug"))
+
+    assert result["reason"] == "unauthenticated"
+    assert slack.posts == []
+    assert "message" not in published[0][2]

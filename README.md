@@ -8,6 +8,11 @@ the Brandfetch API.
 - Learn more: **https://brandfetch.com/developers/mcp**
 - Full documentation: **https://docs.brandfetch.com/mcp/overview**
 
+[![Install in Cursor](https://cursor.com/deeplink/mcp-install-dark.svg)](https://cursor.com/en/install-mcp?name=brandfetch&config=eyJ1cmwiOiJodHRwczovL21jcC5icmFuZGZldGNoLmlvL21jcCJ9)
+[![Install in VS Code](https://img.shields.io/badge/VS_Code-Install_Server-0098FF?style=flat-square&logo=visualstudiocode&logoColor=white)](https://vscode.dev/redirect?url=vscode:mcp/install%3F%7B%22name%22%3A%22brandfetch%22%2C%22type%22%3A%22http%22%2C%22url%22%3A%22https%3A%2F%2Fmcp.brandfetch.io%2Fmcp%22%7D)
+[![Install in VS Code Insiders](https://img.shields.io/badge/VS_Code_Insiders-Install_Server-24bfa5?style=flat-square&logo=visualstudiocode&logoColor=white)](https://insiders.vscode.dev/redirect?url=vscode-insiders:mcp/install%3F%7B%22name%22%3A%22brandfetch%22%2C%22type%22%3A%22http%22%2C%22url%22%3A%22https%3A%2F%2Fmcp.brandfetch.io%2Fmcp%22%7D)
+[![Add to Kiro](https://kiro.dev/images/add-to-kiro.svg)](https://kiro.dev/launch/mcp/add?name=brandfetch&config=%7B%22url%22%3A%22https%3A//mcp.brandfetch.io/mcp%22%2C%22disabled%22%3Afalse%2C%22autoApprove%22%3A%5B%5D%7D)
+
 ## Tools
 
 | Tool                 | Description                                                                                                                     |
@@ -19,14 +24,15 @@ the Brandfetch API.
 | `enrich_transaction` | Identify a merchant brand from a credit-card or bank-statement string.                                                          |
 | `get_brand_context`  | Get LLM-ready brand context for a domain — voice, audience, positioning, style.                                                 |
 | `build_logo_urls`    | Construct Brandfetch Logo CDN URLs for one or more brands (no API call).                                                        |
-| `send_feedback`      | Report bugs, wrong or stale brand data, or missing capabilities to Brandfetch.                                                  |
+| `send_feedback`      | Report bugs, wrong or stale brand data, or missing capabilities to Brandfetch. Needs an API key.                                |
 
 ## Interactive brand card (MCP Apps)
 
 On hosts that support the [MCP Apps extension](https://modelcontextprotocol.io/docs/extensions/apps)
 (claude.ai, Claude Desktop, ChatGPT, ...), `get_brand` results render as an interactive
-brand card: logo preview, format switcher (SVG/PNG/WebP/...), download and
-copy-URL actions. Hosts without Apps support fall back to the regular JSON tool
+brand card with tabs for the brand's profile, logos, colors, fonts, images and
+voice, download and copy-URL actions for every asset in each format it comes in
+(SVG/PNG/WebP/...), and a search to switch brands. Hosts without Apps support fall back to the regular JSON tool
 result. `get_brand_data` returns the same brand data without the card, and
 `get_brands` fetches several brands in one call, so a logo wall of six brands is
 one batch call rather than six cards; the model picks between the three by their
@@ -135,7 +141,7 @@ uv run uvicorn src.main:app --host 0.0.0.0 --port 8080
 
 ## Development
 
-Requires [uv](https://docs.astral.sh/uv/) and Python 3.14.
+Requires [uv](https://docs.astral.sh/uv/) and Python 3.15.
 
 ```bash
 uv sync                 # install dependencies
@@ -143,6 +149,13 @@ uv run pytest           # run the tests
 uv run ruff check .     # lint
 uv run ruff format .    # format
 ```
+
+## Privacy and support
+
+- Privacy policy: https://brandfetch.com/privacy
+- Terms: https://brandfetch.com/terms
+- Help and support: https://brandfetch.com/developers/contact
+- Bugs and wrong brand data: open an issue in this repository, or use the `send_feedback` tool from your AI client.
 
 ## License
 
